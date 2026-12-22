@@ -9,7 +9,7 @@ import httpx
 import pytest
 from PIL import Image
 
-from helios import eval_suite
+from helios import config, eval_suite
 from helios.bench import SmokeCase
 from helios.cost import ROBOFLOW_COST_ASSUMPTIONS, CostLedger
 from helios.eval_suite import OneShotBaseline, format_report, run_suite
@@ -113,7 +113,7 @@ def test_one_shot_uses_text_look_and_storyboard_per_category(tmp_path):
     assert doc["base_url"] == "https://serverless.roboflow.com"
     assert doc["config"] == {
         "model_id": "qwen3vl-2b-instruct",
-        "max_new_tokens": 128,
+        "max_new_tokens": config.VLM_MAX_NEW_TOKENS,
         "n_cases_requested": 3,
     }
     assert doc["aborted"] is None
@@ -274,8 +274,12 @@ def test_format_report_rows_summary_and_truncation():
     )
     assert any(line.startswith("add") and line.split()[2] == "yes" for line in lines)
     assert any(line.startswith("circles") and line.split()[2] == "no" for line in lines)
-    assert "xxxxxxxxxxxxxxxxxxxxxxx..." in report
-    assert "x" * 30 not in report
+    row = next(line for line in lines if line.startswith("circles"))
+    # the table cell shows the compacted answer (23 chars + "...") …
+    assert "xxxxxxxxxxxxxxxxxxxxxxx..." in row
+    # … and the full reply is never lost: it is printed in the "Full answers" section.
+    assert "Full answers" in report
+    assert f"  circles: {long_answer}" in report
     assert "Accuracy: 2/3 (66.7%)" in lines
     assert "  text 1/1   single_image 1/1   multi_image 0/1" in lines
     assert "Estimated cost: $0.0012 (0.0003 credits at $4.00/credit" in report
@@ -283,6 +287,30 @@ def test_format_report_rows_summary_and_truncation():
 
     doc["aborted"] = {"case_id": "add", "status_code": 401, "message": "unauthorized"}
     assert format_report(doc).endswith("ABORTED after add: unauthorized")
+
+
+def test_format_report_flags_truncated_final_answer():
+    recorder = Recorder()
+    with _client(recorder) as client:
+        doc = run_suite(OneShotBaseline(), client, cases=(CUSTOM_CASES[0],), ledger=None)
+    case = doc["cases"][0]
+    case["controller"] = {
+        "model": "gemini-3.5-flash-lite",
+        "n_calls": 1,
+        "steps": [
+            {
+                "step": 1,
+                "action": "final",
+                "answer": "42",
+                "finish_reason": "MAX_TOKENS",
+                "truncated": True,
+            }
+        ],
+    }
+    report = format_report(doc)
+    assert "Full answers" not in report  # short answer, nothing to show
+    assert "[final answer truncated by MAX_TOKENS]" in report
+    assert any(step.get("truncated") for step in case["controller"]["steps"])
 
 
 def test_cli_main_runs_subset_writes_result_and_ledger(tmp_path, monkeypatch, capsys):

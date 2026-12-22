@@ -8,6 +8,7 @@ from typing import Any
 
 from PIL import Image
 
+from helios import config
 from helios.cost import CostEntry, CostLedger, roboflow_vlm_call_cost, utc_now_iso
 from helios.media import contact_sheet
 from helios.roboflow import RoboflowClient
@@ -72,7 +73,7 @@ class FrameTools:
         ledger: CostLedger | None = None,
         run_id: str = "",
         model_id: str | None = None,
-        max_new_tokens: int = 128,
+        max_new_tokens: int = config.VLM_MAX_NEW_TOKENS,
     ):
         self.frames = list(frames)
         self.client = client

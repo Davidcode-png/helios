@@ -215,7 +215,7 @@ class AgentController:
         *,
         model: str | None = None,
         max_steps: int = 6,
-        max_output_tokens: int = 512,
+        max_output_tokens: int = config.CONTROLLER_MAX_OUTPUT_TOKENS,
         thinking_level: str | None = None,
     ):
         if max_steps < 1:
@@ -291,6 +291,8 @@ class AgentController:
                     "completion_tokens": response.output_tokens,
                     "candidate_tokens": response.candidate_tokens,
                     "thought_tokens": response.thought_tokens,
+                    "finish_reason": response.finish_reason,
+                    "truncated": response.finish_reason == "MAX_TOKENS",
                     "usd": cost["estimated_usd"],
                 }
                 steps.append(record)

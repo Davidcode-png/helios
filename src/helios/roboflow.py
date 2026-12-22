@@ -138,7 +138,7 @@ class RoboflowClient:
         prompt: str,
         *,
         model_id: str | None = None,
-        max_new_tokens: int = 128,
+        max_new_tokens: int = config.VLM_MAX_NEW_TOKENS,
     ) -> LMMResponse:
         """Ask the hosted VLM about one image (``None`` sends a blank image: text-only use).
 

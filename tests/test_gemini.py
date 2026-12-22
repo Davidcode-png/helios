@@ -120,7 +120,10 @@ def test_optional_fields_are_omitted_and_missing_usage_is_zero():
 
     body = seen["body"]
     assert "systemInstruction" not in body
-    assert body["generationConfig"] == {"temperature": 0.0, "maxOutputTokens": 512}
+    assert body["generationConfig"] == {
+        "temperature": 0.0,
+        "maxOutputTokens": config.CONTROLLER_MAX_OUTPUT_TOKENS,
+    }
     assert response.text == "pong"
     assert response.model_id == "gemini-3.1-flash-lite"
     assert response.response_id is None

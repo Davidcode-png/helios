@@ -41,6 +41,8 @@ uv run helios-bench --strategy agent                 # agent loop: Gemini contro
 uv run helios-bench --case count_red_last            # one case only
 uv run helios-bench --strategy agent --max-steps 4 --thinking-level low   # controller knobs
 uv run helios-bench --help                           # --model, --controller-model, --max-steps, --thinking-level, --out, --ledger, --no-ledger
+uv run helios-bench --video path/to/clip.mp4 --question "How many red circles are in the last frame?"    # your own video (baseline)
+uv run helios-bench --strategy agent --video path/to/clip.mp4 --question "..."                            # agent loop, your video
 uv run helios-cost                                   # spend so far vs. budget
 ```
 
@@ -110,6 +112,37 @@ unstable across prompt phrasings on the hardest case ("first lifted": storyboard
 "Frame 4" in the benchmark and "Frame 3" with a different sheet layout; per-frame predicates for
 "lifted off the floor" flip between frames depending on the phrasing). Single-run case-level
 differences should not be read as effects.
+
+### Your own videos (`--video`)
+
+You can point the workflow at a real video file instead of the synthetic cases:
+
+```bash
+uv run helios-bench --video data/clip.mp4 --question "How many red circles are in the last frame?"
+uv run helios-bench --strategy agent --video data/clip.mp4 --question "Is the person holding a bag?" \
+    --expected yes --answer-type yes_no          # graded yes/no
+uv run helios-bench --video data/clip.mp4 --question "Does the person pick up the bag before or after \
+    walking away with it?" --expected before --answer-type choice --options before,after
+```
+
+`helios.video.extract_frames` decodes the video with **ffmpeg** (installed here via WSL; on Windows
+install it from https://ffmpeg.org or run `uv pip install imageio-ffmpeg` for a bundled binary) and
+samples a **bounded set of frames** — the video is never fully ingested. By default it takes 12
+frames spread evenly across the whole timeline (`--frames N` sets the count, e.g. `--frames 16`).
+For per-second density on short clips, `--fps 2` samples every 0.5 s instead (`--fps` and
+`--frames` are mutually exclusive); `--max-frames` hard-caps the result in either mode. The sampled
+frames are sent to Roboflow just like the synthetic ones — one `look` per frame, or a labelled
+`storyboard` contact sheet when several are shown at once — so the hosted endpoint still only ever
+sees one image per call. Every call is a normal `vlm_call` in the ledger; the per-case result gains
+a `source` object (`kind: "video"`, `video_path`, `sampling` (`"uniform"` or `"per_second"`),
+`n_frames`, `sample_fps`/`n_frames_target` as appropriate, resolution, `duration_s`, native
+`source_fps`).
+
+Grading is optional: all sampled frames make up a single `multi_image` case, and if you pass
+`--expected` with `--answer-type`/`--options` the answer is checked like the synthetic cases.
+Without an expected answer the case is **ungraded** (`freeform`): the report shows `n/a`, accuracy is
+printed as `n/a`, and the case is excluded from the summary — the question is still answered and all
+costs are still recorded.
 
 **Result JSON** (`results/roboflow-<strategy>-<UTC>.json`, git-ignored, `schema_version: 1`),
 abridged:
@@ -360,8 +393,9 @@ Helios/
 │   ├── agent.py           # AgentController: JSON action loop over FrameTools, trace, stopping rule
 │   ├── tools.py           # FrameTools: ask_text / look / storyboard / scan + Observation
 │   ├── synthetic.py       # deterministic synthetic frames, smoke cases
+│   ├── video.py           # --video mode: ffmpeg frame extraction + ffprobe metadata
 │   ├── eval_suite.py      # Strategy protocol, OneShotBaseline, suite runner, helios-bench CLI
-│   # next: dataset loaders, frame sampling, video/, verification, budget-aware stopping, metrics
+│   # next: dataset loaders, frame sampling, data/ videos, verification, budget-aware stopping, metrics
 ├── modal_app/
 │   ├── common.py          # pinned VLM, GPU, volumes, vllm_image
 │   ├── smoke.py           # GPU smoke test and microbenchmark (modal run)

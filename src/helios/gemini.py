@@ -154,7 +154,7 @@ class GeminiClient:
         system_instruction: str | None = None,
         model: str | None = None,
         temperature: float = 0.0,
-        max_output_tokens: int = 512,
+        max_output_tokens: int = config.CONTROLLER_MAX_OUTPUT_TOKENS,
         response_schema: Mapping[str, Any] | None = None,
         thinking_level: str | None = None,
     ) -> GeminiResponse:

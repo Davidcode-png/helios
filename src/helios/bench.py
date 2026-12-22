@@ -14,7 +14,7 @@ from typing import Any, Literal
 
 from helios.answers import validate_choice, validate_integer, validate_yes_no
 
-AnswerType = Literal["integer", "yes_no", "choice"]
+AnswerType = Literal["integer", "yes_no", "choice", "freeform"]
 Category = Literal["text", "single_image", "multi_image"]
 
 RUN_METRICS: tuple[str, ...] = (
@@ -70,6 +70,8 @@ class SmokeCase:
     options: tuple[str, ...] = ()
 
     def validate(self, raw_answer: str) -> bool:
+        if self.answer_type == "freeform":
+            return True
         if self.answer_type == "integer":
             return validate_integer(raw_answer, int(self.expected))
         if self.answer_type == "yes_no":

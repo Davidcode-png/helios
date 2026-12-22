@@ -41,6 +41,13 @@ ROBOFLOW_CREDITS_PER_EXECUTION_SECOND = 1.0 / ROBOFLOW_EXECUTION_SECONDS_PER_CRE
 ROBOFLOW_CREDIT_USD = 4.0
 ROBOFLOW_FREE_CREDITS_PER_MONTH = 10.0
 
+# Output token budgets. Roboflow Hosted VLMs bill by execution seconds (not tokens), so raising
+# `max_new_tokens` never costs extra credits — it only lengthens execution when the model actually
+# emits more text. Gemini controller output tokens are metered (free tier $0); 1024 leaves room for
+# long freeform final answers.
+VLM_MAX_NEW_TOKENS = 512
+CONTROLLER_MAX_OUTPUT_TOKENS = 1024
+
 # Google AI Studio (Gemini Developer API) controller LLM.
 GEMINI_BASE_URL = os.environ.get(
     "HELIOS_GEMINI_BASE_URL", "https://generativelanguage.googleapis.com"

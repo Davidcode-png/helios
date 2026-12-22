@@ -9,7 +9,7 @@ import httpx
 import pytest
 from PIL import Image
 
-from helios import eval_suite
+from helios import config, eval_suite
 from helios.agent import (
     ACTIONS,
     ActionError,
@@ -225,7 +225,7 @@ def test_agent_uses_all_tools_then_final_and_logs_costs(tmp_path):
     for call in gemini.calls:
         assert call["model"] == "gemini-3.5-flash-lite"
         assert call["temperature"] == 0.0
-        assert call["max_output_tokens"] == 512
+        assert call["max_output_tokens"] == config.CONTROLLER_MAX_OUTPUT_TOKENS
         assert call["thinking_level"] == "minimal"
     first = gemini.calls[0]
     assert first["response_schema"] == action_schema()
@@ -305,7 +305,7 @@ def test_agent_uses_all_tools_then_final_and_logs_costs(tmp_path):
         "controller_model": "gemini-3.5-flash-lite",
         "max_steps": 6,
         "thinking_level": "minimal",
-        "max_controller_output_tokens": 512,
+        "max_controller_output_tokens": config.CONTROLLER_MAX_OUTPUT_TOKENS,
     }
 
 
@@ -467,12 +467,12 @@ def test_run_suite_with_agent_strategy_records_controller_trace_and_cost(tmp_pat
     assert doc["strategy"] == "agent"
     assert doc["config"] == {
         "model_id": "qwen3vl-2b-instruct",
-        "max_new_tokens": 128,
+        "max_new_tokens": config.VLM_MAX_NEW_TOKENS,
         "n_cases_requested": 3,
         "controller_model": "gemini-3.5-flash-lite",
         "max_steps": 3,
         "thinking_level": "minimal",
-        "max_controller_output_tokens": 512,
+        "max_controller_output_tokens": config.CONTROLLER_MAX_OUTPUT_TOKENS,
     }
     assert doc["summary"]["n_passed"] == 3
     assert doc["summary"]["accuracy"] == 1.0
