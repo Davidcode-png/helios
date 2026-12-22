@@ -1,21 +1,7 @@
-"""OpenAI-compatible vLLM server for the pinned Helios VLM.
+"""OpenAI-compatible vLLM endpoint for the pinned VLM.
 
-Scale-to-zero, at most one L4 replica. The agent loop and later the pilot call
-it through any OpenAI-compatible client (``base_url`` + ``model=SERVED_MODEL_NAME``).
-
-Deploy (weights are downloaded into the ``helios-hf-cache`` Volume, so run the
-smoke test first to warm the cache):
-
-    uv run modal deploy modal_app/vllm_server.py
-
-The deploy output prints the base URL (``...modal.run``); set it as
-``HELIOS_VLM_URL`` in your local environment. Stop it when you are done:
-
-    uv run modal app stop helios
-
-Billing notes: the L4 container starts on the first request of a session,
-serves requests, then stays up for SCALEDOWN_SECONDS after the last one. Do not
-leave it running while you are not evaluating.
+Deploy: uv run modal deploy modal_app/vllm_server.py
+Stop:   uv run modal app stop helios
 """
 
 from __future__ import annotations
@@ -51,11 +37,11 @@ from modal_app.common import (
     image=vllm_image,
     gpu=GPU,
     volumes=VOLUMES,
-    max_containers=1,  # one replica: $0.74/GPU-hr max, scale-to-zero otherwise
+    max_containers=1,
     scaledown_window=SCALEDOWN_SECONDS,
     timeout=20 * 60,
 )
-@modal.concurrent(max_inputs=MAX_NUM_SEQS)  # vLLM batches concurrent HTTP requests internally
+@modal.concurrent(max_inputs=MAX_NUM_SEQS)
 @modal.web_server(port=VLLM_PORT, startup_timeout=15 * 60)
 def serve() -> None:
     cmd = [
@@ -78,7 +64,7 @@ def serve() -> None:
         "0.85",
         "--limit-mm-per-prompt",
         json.dumps(LIMIT_MM_PER_PROMPT),
-        "--enforce-eager",  # faster cold starts, no torch.compile per container
+        "--enforce-eager",
         "--disable-log-requests",
     ]
     print("launching:", " ".join(cmd), flush=True)

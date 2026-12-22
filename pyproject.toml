@@ -40,5 +40,4 @@ select = ["E", "F", "I", "UP", "B", "RUF"]
 ignore = ["E501"]
 
 [tool.ruff.lint.per-file-ignores]
-# Modal entrypoint scripts add the repo root to sys.path before importing modal_app.
 "modal_app/*.py" = ["E402"]

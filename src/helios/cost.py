@@ -1,13 +1,7 @@
 """Cost accounting for Modal GPU time and hosted-model tokens.
 
-Every paid operation in the project appends one JSON line to
-``results/cost_ledger.jsonl``. The ledger is the single source of truth for
-how much of the $12-14 budget is left, so no experiment should spend GPU time
-without writing an entry here.
-
-CLI:
-    uv run helios-cost            # summary of the ledger
-    uv run helios-cost --tail 5   # also show the last 5 entries
+Each paid operation appends one JSON line to ``results/cost_ledger.jsonl``.
+CLI: ``uv run helios-cost`` (``--tail N`` lists the last N entries).
 """
 
 from __future__ import annotations
@@ -27,11 +21,7 @@ def utc_now_iso() -> str:
 
 
 def gpu_cost_usd(gpu: str, gpu_seconds: float) -> float:
-    """USD for ``gpu_seconds`` on a Modal ``gpu`` at list price.
-
-    Raises KeyError for unknown GPU types and ValueError for negative time so
-    a typo cannot silently log a zero-cost entry.
-    """
+    """USD for ``gpu_seconds`` on ``gpu`` at Modal list price."""
     if gpu_seconds < 0:
         raise ValueError(f"gpu_seconds must be >= 0, got {gpu_seconds}")
     try:
@@ -76,7 +66,7 @@ class CostEntry:
 
 
 class CostLedger:
-    """Append-only JSONL ledger with simple summaries."""
+    """Append-only JSONL ledger."""
 
     def __init__(self, path: Path | str | None = None, budget_usd: float | None = None):
         self.path = Path(path) if path is not None else config.COST_LEDGER

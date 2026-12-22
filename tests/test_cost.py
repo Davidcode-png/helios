@@ -31,7 +31,6 @@ def test_gpu_cost_negative_seconds_raises():
 
 
 def test_token_cost():
-    # 1M prompt tokens at $0.25/M + 1M completion at $1.00/M = $1.25
     assert token_cost_usd(0.25, 1.00, 1_000_000, 1_000_000) == pytest.approx(1.25)
     assert token_cost_usd(0.25, 1.00, 0, 0) == 0.0
 
@@ -70,7 +69,6 @@ def test_ledger_roundtrip_and_summaries(tmp_path):
     assert ledger.by_run() == {"r1": pytest.approx(0.10), "r2": pytest.approx(0.25)}
     assert ledger.remaining_usd() == pytest.approx(12.65)
 
-    # Every line must be standalone JSON (append-only, one entry per line).
     lines = path.read_text(encoding="utf-8").splitlines()
     assert [json.loads(line)["kind"] for line in lines] == ["gpu_job", "vlm_call", "vlm_call"]
 

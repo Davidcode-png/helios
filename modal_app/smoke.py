@@ -1,18 +1,6 @@
-"""GPU smoke test for the pinned Helios VLM.
+"""GPU smoke test for the pinned VLM: load time, per-call latency, token counts.
 
-Answers four questions before any real pilot data is touched:
-  1. Does the pinned model load and run on a single Modal L4?
-  2. How long is a cold start (image build excluded, weights cached on the Volume)?
-  3. How many GPU-seconds does one multi-frame VLM call take, and how big is the
-     prompt in tokens?
-  4. Does it get a few synthetic multi-frame questions right (sanity check only)?
-
-Run from the repo root:
-    uv run modal run modal_app/smoke.py
-
-Cost: a few cents (one L4 container for a couple of minutes; see results/cost_ledger.jsonl).
-The first run also downloads ~7.2 GB of weights into the ``helios-hf-cache`` Volume,
-which later cold starts reuse.
+Run: uv run modal run modal_app/smoke.py
 """
 
 from __future__ import annotations
@@ -24,8 +12,6 @@ import sys
 import time
 from pathlib import Path
 
-# Make `import modal_app.common` work both for `modal run modal_app/smoke.py`
-# from the repo root and from inside a remote container.
 _REPO_ROOT = str(Path(__file__).resolve().parents[1])
 if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
@@ -45,18 +31,15 @@ from modal_app.common import (
     vllm_image,
 )
 
-FRAME_W, FRAME_H = 448, 256  # ~150-250 visual tokens per frame for Qwen-VL; keeps prompts tiny
+FRAME_W, FRAME_H = 448, 256
 SAMPLING = {"temperature": 0.0, "max_tokens": 64, "seed": 0}
 WARMUP_PROMPT = "Reply with the single word: ready"
 
 
-# ---------------------------------------------------------------------------
-# Synthetic frames (drawn inside the container with Pillow)
-# ---------------------------------------------------------------------------
 def _blank_frame():
     img = Image.new("RGB", (FRAME_W, FRAME_H), (236, 238, 242))
     d = ImageDraw.Draw(img)
-    d.rectangle([0, 196, FRAME_W, FRAME_H], fill=(204, 206, 212))  # floor
+    d.rectangle([0, 196, FRAME_W, FRAME_H], fill=(204, 206, 212))
     return img, d
 
 
@@ -67,7 +50,7 @@ def _draw_person(d, x: int, *, right_arm: str = "down", leg_split: int = 0) -> N
     d.rounded_rectangle([x - 13, 90, x + 13, 152], radius=5, fill=shirt)
     d.line([x - 6, 152, x - 8 - leg_split, 198], fill=(34, 44, 110), width=7)
     d.line([x + 6, 152, x + 8 + leg_split, 198], fill=(34, 44, 110), width=7)
-    d.line([x - 13, 100, x - 26, 140], fill=shirt, width=6)  # left arm, always down
+    d.line([x - 13, 100, x - 26, 140], fill=shirt, width=6)
     if right_arm == "down":
         d.line([x + 13, 100, x + 26, 140], fill=shirt, width=6)
     elif right_arm == "reaching":
@@ -80,7 +63,7 @@ def _draw_person(d, x: int, *, right_arm: str = "down", leg_split: int = 0) -> N
 
 def _draw_bag(d, left: int, top: int) -> None:
     d.rounded_rectangle([left, top, left + 46, top + 40], radius=6, fill=(139, 94, 52), outline=(84, 54, 28), width=3)
-    d.arc([left + 10, top - 14, left + 36, top + 10], start=180, end=360, fill=(84, 54, 28), width=4)  # handle
+    d.arc([left + 10, top - 14, left + 36, top + 10], start=180, end=360, fill=(84, 54, 28), width=4)
 
 
 def pickup_scene() -> list[Image.Image]:
@@ -171,9 +154,6 @@ def _normalise(text: str) -> str:
     return t.rstrip(".! ")
 
 
-# ---------------------------------------------------------------------------
-# Remote GPU function
-# ---------------------------------------------------------------------------
 @app.function(
     image=vllm_image,
     gpu=GPU,
@@ -195,7 +175,6 @@ def smoke() -> dict:
         "device": torch.cuda.get_device_name(0) if torch.cuda.is_available() else "no-cuda",
     }
 
-    # 1) Load (downloads weights into the HF cache Volume on first run only).
     t0 = time.perf_counter()
     llm = LLM(
         model=MODEL_ID,
@@ -211,12 +190,10 @@ def smoke() -> dict:
 
     sp = SamplingParams(**SAMPLING)
 
-    # 2) Warm-up call: pays first-call CUDA/kernel overhead so case timings are steady-state.
     t0 = time.perf_counter()
     llm.chat([{"role": "user", "content": WARMUP_PROMPT}], sp, use_tqdm=False)
     warmup_s = time.perf_counter() - t0
 
-    # 3) Timed cases.
     results: list[dict] = []
     for case in _build_cases():
         content: list[dict] = [
@@ -257,9 +234,6 @@ def smoke() -> dict:
     }
 
 
-# ---------------------------------------------------------------------------
-# Local entrypoint: runs the job, writes ledger + results, prints the report
-# ---------------------------------------------------------------------------
 @app.local_entrypoint()
 def main() -> None:
     from helios import config
@@ -273,8 +247,7 @@ def main() -> None:
     payload = smoke.remote()
     roundtrip_s = time.perf_counter() - t0
 
-    # Conservative estimate of billable GPU time: the client-side round trip
-    # (includes container load + scheduling) plus the scaledown tail.
+    # Round trip + scaledown tail: deliberately conservative billable estimate.
     gpu_seconds = roundtrip_s + SCALEDOWN_SECONDS
     usd = gpu_cost_usd(GPU, gpu_seconds)
 

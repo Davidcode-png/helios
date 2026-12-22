@@ -1,10 +1,4 @@
-"""Local configuration for Helios.
-
-Modal-specific settings (model id, revision, GPU type, volumes) live in
-``modal_app/common.py`` because they are evaluated inside the remote containers.
-This module only holds things the local client, evaluation harness and cost
-ledger need.
-"""
+"""Local configuration. Modal-side settings live in modal_app/common.py."""
 
 from __future__ import annotations
 
@@ -15,17 +9,10 @@ ROOT = Path(__file__).resolve().parents[2]
 RESULTS_DIR = ROOT / "results"
 DATA_DIR = ROOT / "data"
 
-# --- Budget -----------------------------------------------------------------
-# Hard cap for this test project: $12-14 of Modal credit. The ledger is the
-# source of truth; see `uv run helios-cost`.
 BUDGET_USD = float(os.environ.get("HELIOS_BUDGET_USD", "13.0"))
-
 COST_LEDGER = Path(os.environ.get("HELIOS_LEDGER", str(RESULTS_DIR / "cost_ledger.jsonl")))
 
-# --- Modal list prices ------------------------------------------------------
-# USD per GPU-second, from https://modal.com/pricing (checked 2026-12-22).
-# Billing starts at container load time and runs until the container shuts
-# down, including the scaledown window (default 60 s) after the last input.
+# Modal list prices, USD per GPU-second (https://modal.com/pricing, 2026-12-22).
 GPU_USD_PER_SECOND: dict[str, float] = {
     "T4": 0.000150,
     "L4": 0.000206,
