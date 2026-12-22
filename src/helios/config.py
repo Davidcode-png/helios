@@ -8,6 +8,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 RESULTS_DIR = ROOT / "results"
 DATA_DIR = ROOT / "data"
+ENV_FILE = ROOT / ".env"
 
 BUDGET_USD = float(os.environ.get("HELIOS_BUDGET_USD", "13.0"))
 COST_LEDGER = Path(os.environ.get("HELIOS_LEDGER", str(RESULTS_DIR / "cost_ledger.jsonl")))
@@ -26,3 +27,32 @@ GPU_USD_PER_SECOND: dict[str, float] = {
     "B200": 0.002081,
     "B300": 0.002497,
 }
+
+# Roboflow Serverless hosted VLM (https://docs.roboflow.com/models/supported-models/qwen3-vl).
+ROBOFLOW_BASE_URL = os.environ.get("HELIOS_ROBOFLOW_BASE_URL", "https://serverless.roboflow.com")
+ROBOFLOW_VLM_MODEL = os.environ.get("HELIOS_ROBOFLOW_MODEL", "qwen3vl-2b-instruct")
+
+# Roboflow list prices, checked 2026-12-22:
+# - VLMs bill 1 credit per 500 execution seconds (docs: serverless-api/model-pricing).
+# - Prepaid credits start at $4; free tier is 10 credits/month, $0, no card (roboflow.com/pricing).
+# Free-tier credits are valued at the prepaid replacement price for budget accounting.
+ROBOFLOW_EXECUTION_SECONDS_PER_CREDIT = 500.0
+ROBOFLOW_CREDITS_PER_EXECUTION_SECOND = 1.0 / ROBOFLOW_EXECUTION_SECONDS_PER_CREDIT
+ROBOFLOW_CREDIT_USD = 4.0
+ROBOFLOW_FREE_CREDITS_PER_MONTH = 10.0
+
+
+def load_env(path: Path | None = None) -> None:
+    """Load KEY=VALUE lines from .env into os.environ; existing variables win."""
+    env_path = ENV_FILE if path is None else Path(path)
+    if not env_path.exists():
+        return
+    for line in env_path.read_text(encoding="utf-8-sig").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        key = key.strip()
+        value = value.strip().strip('"').strip("'")
+        if key and key not in os.environ:
+            os.environ[key] = value

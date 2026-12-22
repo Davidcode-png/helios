@@ -7,12 +7,14 @@ import pytest
 from helios import config
 from helios.cost import (
     COST_ESTIMATE_ASSUMPTIONS,
+    ROBOFLOW_COST_ASSUMPTIONS,
     CostEntry,
     CostLedger,
     GpuJobTiming,
     estimate_gpu_job_cost,
     gpu_cost_usd,
     main,
+    roboflow_vlm_call_cost,
     token_cost_usd,
     utc_now_iso,
 )
@@ -166,6 +168,72 @@ def test_estimate_gpu_job_cost_uses_other_gpu_rates():
     cost = estimate_gpu_job_cost(timing, "H100")
     assert cost["usd_per_gpu_hour"] == pytest.approx(4.2912)
     assert cost["estimated_usd"] == pytest.approx(0.1192)
+
+
+def test_roboflow_vlm_call_cost_prefers_header_then_body_then_wall():
+    header = roboflow_vlm_call_cost(processing_time_s=0.4, provider_time_s=0.25, wall_seconds=1.2)
+    assert header["basis"] == "estimate"
+    assert header["provider_reported_timing"] is True
+    assert header["seconds_basis"] == "x-processing-time_header"
+    assert header["execution_seconds"] == pytest.approx(0.4)
+    assert header["credits"] == pytest.approx(0.4 / 500)
+    assert header["estimated_usd"] == pytest.approx(0.4 / 500 * 4.0)
+    assert header["usd_per_credit"] == 4.0
+    assert header["execution_seconds_per_credit"] == 500.0
+    assert header["wall_seconds"] == 1.2
+    assert header["assumptions"] == list(ROBOFLOW_COST_ASSUMPTIONS)
+
+    body = roboflow_vlm_call_cost(processing_time_s=None, provider_time_s=0.25, wall_seconds=1.2)
+    assert body["provider_reported_timing"] is True
+    assert body["seconds_basis"] == "response_body_time"
+    assert body["execution_seconds"] == pytest.approx(0.25)
+    assert body["credits"] == pytest.approx(0.0005)
+    assert body["estimated_usd"] == pytest.approx(0.002)
+
+    fallback = roboflow_vlm_call_cost(
+        processing_time_s=None, provider_time_s=None, wall_seconds=2.0
+    )
+    assert fallback["provider_reported_timing"] is False
+    assert fallback["seconds_basis"] == "wall_time_fallback"
+    assert fallback["execution_seconds"] == pytest.approx(2.0)
+    assert fallback["credits"] == pytest.approx(0.004)
+    assert fallback["estimated_usd"] == pytest.approx(0.016)
+
+
+def test_roboflow_vlm_call_cost_rejects_bad_inputs():
+    with pytest.raises(ValueError):
+        roboflow_vlm_call_cost(processing_time_s=-0.1, provider_time_s=None, wall_seconds=1.0)
+    with pytest.raises(ValueError):
+        roboflow_vlm_call_cost(
+            processing_time_s=None, provider_time_s=float("nan"), wall_seconds=1.0
+        )
+    with pytest.raises(ValueError):
+        roboflow_vlm_call_cost(processing_time_s=None, provider_time_s=None, wall_seconds=-1.0)
+
+
+def test_roboflow_constants_match_documented_pricing():
+    assert config.ROBOFLOW_CREDITS_PER_EXECUTION_SECOND == pytest.approx(0.002)
+    assert config.ROBOFLOW_EXECUTION_SECONDS_PER_CREDIT == 500.0
+    assert config.ROBOFLOW_CREDIT_USD == 4.0
+    assert config.ROBOFLOW_FREE_CREDITS_PER_MONTH == 10.0
+    assert config.ROBOFLOW_VLM_MODEL == "qwen3vl-2b-instruct"
+
+
+def test_ledger_roboflow_credits_and_summary_line(tmp_path):
+    ledger = CostLedger(path=tmp_path / "ledger.jsonl", budget_usd=13.0)
+    ledger.log(
+        _entry(kind="vlm_call", usd=0.004, meta={"provider": "roboflow_serverless", "credits": 0.5})
+    )
+    ledger.log(_entry(kind="vlm_call", usd=0.002, meta={"provider": "other", "credits": 2.0}))
+    ledger.log(_entry(usd=0.10))
+    assert ledger.roboflow_credits() == pytest.approx(0.5)
+    summary = ledger.summary()
+    assert "Roboflow credits (est.): 0.5000 (free tier includes 10/month)" in summary
+    assert "Spent:     $0.1060" in summary
+
+    plain = CostLedger(path=tmp_path / "plain.jsonl")
+    plain.log(_entry(usd=0.10))
+    assert "Roboflow credits" not in plain.summary()
 
 
 def test_estimate_gpu_job_cost_rejects_bad_inputs():

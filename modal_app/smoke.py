@@ -21,6 +21,14 @@ from helios import config
 from helios.answers import normalise_answer
 from helios.bench import SmokeCase, summarize, summarize_runs, write_json_atomic
 from helios.cost import CostEntry, CostLedger, GpuJobTiming, estimate_gpu_job_cost
+from helios.synthetic import (
+    CASES,
+    FRAME_H,
+    FRAME_W,
+    chat_messages,
+    frames_for,
+    scene_frames,
+)
 from modal_app.common import (
     GPU,
     GPU_MEMORY_UTILIZATION,
@@ -34,14 +42,6 @@ from modal_app.common import (
     app,
     hf_cache,
     vllm_image,
-)
-from modal_app.synthetic import (
-    CASES,
-    FRAME_H,
-    FRAME_W,
-    chat_messages,
-    frames_for,
-    scene_frames,
 )
 
 MIB = 1024**2

@@ -19,6 +19,7 @@ dev = [
 
 [project.scripts]
 helios-cost = "helios.cost:main"
+helios-bench = "helios.eval_suite:main"
 
 [build-system]
 requires = ["hatchling"]

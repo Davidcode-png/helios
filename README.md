@@ -7,111 +7,187 @@ it know when it has enough evidence to stop?*
 Working title: *Evidence-Grounded Video Question Answering through Autonomous Tool Selection and
 Iterative Temporal Investigation.*
 
-Status: **M0 — scaffold, cost ledger, Modal GPU smoke test / microbenchmark** (nothing else is built yet).
+Status: **first vertical slice** — cost ledger, a working **Roboflow hosted-inference path** with
+the one-shot baseline evaluated on the synthetic smoke cases, and a hardened **Modal GPU smoke
+test** that is currently paused because the Modal account has no accepted payment method.
 
 ## Constraints this repo is designed around
 
-- **No local GPU.** Laptop is CPU-only; all model inference runs on **Modal** (serverless GPU),
-  driven from this repo. Local Python runs the agent loop, evaluation harness and data plumbing.
-- **Budget: $12–14 of Modal credit for the whole test project.** Every paid run logs to
-  `results/cost_ledger.jsonl`; check it with `uv run helios-cost`.
-- **Evaluation first.** Metric harness and baselines are built before the agent (see plan below).
+- **No local GPU.** Laptop is CPU-only. Inference currently runs on **Roboflow Serverless** hosted
+  models (free tier: 10 credits/month, no card). The **Modal** path (pinned self-hosted vLLM on an
+  L4) is written and unit-tested but blocked at app start by Modal's payment-method check; it stays
+  in the repo for a later self-hosted VLM.
+- **Budget: $12–14 total.** Modal spend is real USD; Roboflow usage is metered in credits (free
+  tier: 10 credits/month) and valued in USD at the prepaid list price for budget accounting. Every
+  call is appended to `results/cost_ledger.jsonl`; check it with `uv run helios-cost`.
+- **Evaluation first.** Deterministic validators, no LLM judge; metric harness and baselines come
+  before the agent (see plan below).
+- **No hard model pin.** `qwen3vl-2b-instruct` is what the Roboflow Serverless tier actually serves
+  today; the benchmark records which model produced every number.
 
 ## Quickstart
 
-Requires [uv](https://docs.astral.sh/uv/) and a logged-in Modal CLI (`modal token new` if needed).
+Requires [uv](https://docs.astral.sh/uv/).
 
 ```bash
-uv sync                                           # Python 3.11 venv in .venv + project install
-uv run pytest                                     # unit tests (no GPU)
-uv run modal run modal_app/smoke.py               # GPU smoke test: pinned VLM on one L4 (default 3 reps)
-uv run modal run modal_app/smoke.py --reps 5      # same, with 5 timed runs per case (1..10)
-uv run helios-cost                                # spend so far vs. budget
-uv run modal billing report --for today --resolution h --show-resources --json  # provider-side reconciliation
+uv sync                                              # Python 3.11 venv in .venv + project install
+uv run pytest                                        # unit tests (no network, no GPU)
+echo "ROBOFLOW_API_KEY=..." > .env                  # git-ignored; or export ROBOFLOW_API_KEY
+uv run helios-bench                                  # Baseline A on the 7 synthetic cases (Roboflow)
+uv run helios-bench --case count_red_last            # one case only
+uv run helios-bench --help                           # --model, --max-new-tokens, --out, --ledger, --no-ledger
+uv run helios-cost                                   # spend so far vs. budget
 ```
 
-The first GPU run downloads ~7.2 GB of weights into the `helios-hf-cache` Volume (included in the
-run's time and cost estimate) and commits the volume; later cold starts read from the cache.
-A Modal account needs a payment method on file before any GPU function can even be created.
+`.env` is read on first use and never overrides variables already set in the environment. The API
+key is sent only in the `Authorization` header and is redacted from error messages; it is never
+printed or written to results.
 
-Deploy the OpenAI-compatible VLM endpoint (scale-to-zero, max one L4) once the smoke test passes:
+## Roboflow hosted path (current)
 
-```bash
-uv run modal deploy modal_app/vllm_server.py
+`helios-bench` runs a strategy over the synthetic cases (`src/helios/synthetic.py`) through
+Roboflow Serverless `POST https://serverless.roboflow.com/infer/lmm` with
+`model_id=qwen3vl-2b-instruct`.
+
+**What the hosted endpoint does and does not do (probed live, 2026-12-22):**
+
+| Behaviour | Result |
+| --- | --- |
+| Single image | Works: `image={"type": "base64", "value": <plain base64 PNG>}` (a `data:image/png;base64,...` value also works) |
+| `type: "url"` with a data URL | HTTP 400 ("non https:// URL is not supported") |
+| Text-only | `image` is required; a 64×64 blank white image works and Qwen3-VL answers the text question (17 + 25 → 42) |
+| Several images in one request | HTTP 500 for a list of images (base64 or https URLs). The serverless LMM is single-image only; 5xx responses are not billed |
+| `qwen25-vl-7b` | HTTP 500 "Model loading failed … model package candidate" |
+| Response | `{"inference_id", "time", "resolved_model", "image": {width, height}, "response"}` plus headers `x-processing-time`, `x-model-id`, `x-execution-id` |
+| Usage API | `GET api.roboflow.com/usage/plan` works (plan flags only); `POST /{workspace}/billing-usage-report` returns 400 unless folder billing is enabled. Per-call credits are not exposed by the API; the Roboflow app's credit usage chart is authoritative |
+
+So "several frames in one call" is done by compositing them client-side: a labelled **storyboard**
+(contact sheet) is sent as the single image.
+
+**Tools** (`FrameTools` in `src/helios/tools.py`; frame indices are positions in the case's frame
+list). Every call records an `Observation` (tool, frames shown, prompt, raw answer, provider
+execution time, credits, USD, wall time, `inference_id`) and appends one `vlm_call` ledger entry.
+
+| Tool | Sends | Use |
+| --- | --- | --- |
+| `ask_text(prompt)` | blank image + prompt | text-only questions |
+| `look(frame_index, prompt)` | one frame | inspect one frame |
+| `storyboard(frame_indices, prompt, labels=None, cols=None)` | labelled contact sheet of those frames (default labels `Frame <i>`; ≤3 in a row, else near-square grid) | several frames across time in one call |
+| `scan(frame_indices, predicate)` | one `look` per frame with `Answer with only yes or no.` | per-frame yes/no evidence, aggregated deterministically (`helios.answers.parse_yes_no`) |
+
+**Strategies** (`src/helios/eval_suite.py`). `Strategy` is a small protocol
+(`answer(case, tools) -> str`) so agent variants can be dropped in next to the baseline.
+
+- `one_shot` (**Baseline A**): one call per question — `ask_text` for text-only, `look` for a
+  single frame, `storyboard` of all frames for multi-frame questions.
+
+**Baseline A result** (`uv run helios-bench`, run `roboflow-one_shot-20261222T213421Z`, 7 cases,
+model `qwen3vl-2b-instruct`, `max_new_tokens=128`, one run):
+
+| case | category | tool | raw answer | expected | pass | credits | wall (s) |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `text_addition` | text | ask_text | 42 | 42 | yes | 0.0010 | 1.42 |
+| `single_holding_yes` | single_image | look | yes | yes | yes | 0.0001 | 0.30 |
+| `single_holding_no` | single_image | look | no | no | yes | 0.0001 | 0.68 |
+| `count_red_last` | multi_image | storyboard | "…there are **5** red circles in the last frame." | 3 | **no** | 0.0005 | 0.94 |
+| `pickup_first_lift` | multi_image | storyboard | Frame 4 | 4 | yes | 0.0003 | 0.48 |
+| `pickup_before_after` | multi_image | storyboard | before | before | yes | 0.0002 | 0.48 |
+| `last_frame_state` | multi_image | storyboard | carried | carried | yes | 0.0002 | 0.79 |
+
+**6/7 (85.7%)** — text 1/1, single_image 2/2, multi_image 3/4. 7 calls, 1.17 s provider execution
+time (0.50 s of it in the first, cold call), 2.34e-3 credits ≈ **$0.0094** imputed. The only miss
+is the count case: the 2B model miscounts the three red circles in the storyboard and says 5.
+An earlier run before the `x-processing-time` header was parsed gave the same 6/7 with 0.69 s
+(body `time` instead of the header).
+
+Caveats: n = 7 synthetic cases, one run, one model. During probing the same 2B model was visibly
+unstable across prompt phrasings on the hardest case ("first lifted": storyboard answered
+"Frame 4" in the benchmark and "Frame 3" with a different sheet layout; per-frame predicates for
+"lifted off the floor" flip between frames depending on the phrasing). Single-run case-level
+differences should not be read as effects.
+
+**Result JSON** (`results/roboflow-<strategy>-<UTC>.json`, git-ignored, `schema_version: 1`),
+abridged:
+
+```json
+{
+  "schema_version": 1,
+  "run_id": "roboflow-one_shot-20261222T213421Z",
+  "strategy": "one_shot",
+  "provider": "roboflow_serverless",
+  "base_url": "https://serverless.roboflow.com",
+  "config": {"model_id": "qwen3vl-2b-instruct", "max_new_tokens": 128, "n_cases_requested": 7},
+  "started_utc": "...", "finished_utc": "...", "wall_s": 5.0989, "aborted": null,
+  "summary": {
+    "n_cases": 7, "n_passed": 6, "accuracy": 0.8571, "n_errors": 0,
+    "by_category": {"text": {"n_cases": 1, "n_passed": 1, "accuracy": 1.0}, "...": {}},
+    "n_calls": 7, "provider_execution_seconds": 1.1714,
+    "call_wall_s": {"n": 7, "mean": 0.7083, "median": 0.6711, "min": 0.2973, "max": 1.3902, "stdev": 0.3685},
+    "cost": {"basis": "estimate", "provider_reported_timing": true, "credits": 0.00234274, "usd": 0.009371,
+             "usd_per_credit": 4.0, "free_tier_credits_per_month": 10.0, "assumptions": ["..."]}
+  },
+  "cases": [
+    {"case_id": "pickup_first_lift", "category": "multi_image", "scene": "pickup", "frame_indices": [0,1,2,3,4,5],
+     "question": "...", "expected": "4", "answer_type": "integer", "raw_answer": "Frame 4", "answer": "frame 4",
+     "passed": true, "error": null, "wall_s": 0.4793, "n_calls": 1, "credits": 0.00026728, "usd": 0.001069,
+     "observations": [{"tool": "storyboard", "frame_indices": [0,1,2,3,4,5], "prompt": "...", "answer": "Frame 4",
+                       "model_id": "qwen3vl-2b-instruct", "inference_id": "...", "wall_s": 0.4506,
+                       "execution_seconds": 0.133642, "seconds_basis": "x-processing-time_header",
+                       "provider_reported_timing": true, "credits": 0.00026728, "usd": 0.001069, "attempts": 1}]}
+  ]
+}
 ```
 
-Stop it when you are not using it (otherwise the container stays warm for 60 s after each request,
-and a forgotten `modal serve` keeps billing):
+A failed case records `error: {"type": "RoboflowError", "status_code": ..., "message": ...}` and
+the suite continues; HTTP 401/403 stops the suite (`aborted`) because every later case would fail
+the same way. Failed requests are not billed and are not logged to the ledger.
+
+### Roboflow cost model (checked 2026-12-22)
+
+- Hosted VLMs are billed **1 credit per 500 execution seconds** (0.002 credits/s) on Roboflow
+  Serverless, whatever the prompt or output length
+  (docs: serverless-api/model-pricing). Other hosted models are priced per 1,000 images; not used
+  yet.
+- Execution seconds come from the `x-processing-time` response header (falling back to the body's
+  `time` field). Wall time (network, queueing) is recorded but not billed. If both provider
+  timings are missing, wall time is used as a labelled upper-bound fallback. These numbers are
+  provider-reported **timings**, not provider-reported billing. No per-call minimum is applied
+  (a 0.1 s minimum would at most double credits for the fastest calls).
+- Credits are valued at **$4.00** each (prepaid list price, "starting at $4"). The free tier
+  grants **10 credits/month at $0** with no card; `usd` in the ledger is the replacement value of
+  credits consumed, not a charge. 10 credits = 5,000 execution seconds (tens of thousands of
+  calls at the 0.05–0.25 s per warm call seen here).
+- Failed requests (408/429/5xx, transport errors) are not billed; the client retries them up to 3
+  attempts with 0.5 s / 1.0 s backoff. Other 4xx are not retried.
+- `helios-cost` sums imputed USD across Modal and Roboflow entries and prints
+  `Roboflow credits (est.): X (free tier includes 10/month)`.
+- Third-party models in Workflows (OpenAI/Anthropic/Gemini/Grok and OpenRouter at $2 OpenRouter
+  usage per credit) are billed at token rates on roboflow.com/credits; they are not wired in yet.
+
+## Modal path (paused: payment method required)
+
+`modal_app/` holds the self-hosted alternative: `cyankiwi/Qwen3-VL-8B-Instruct-AWQ-4bit` at
+revision `914bc902ca94c0135be5aa70f25a616bfc853140` served by vLLM `0.21.0` on one L4
+(`max_model_len=8192`, `--enforce-eager`, `GPU_MEMORY_UTILIZATION=0.85`; fallback
+`Qwen/Qwen2.5-VL-7B-Instruct-AWQ`). Weights are cached in the Modal Volume `helios-hf-cache`.
 
 ```bash
+uv run modal run modal_app/smoke.py                 # GPU smoke test and microbenchmark (default 3 reps)
+uv run modal run modal_app/smoke.py --reps 5        # 5 timed runs per case (1..10)
+uv run modal billing report --for today --resolution h --show-resources --json
+uv run modal deploy modal_app/vllm_server.py        # OpenAI-compatible endpoint, scale-to-zero
 uv run modal app stop helios
 ```
 
-## Repo layout
-
-```
-Helios/
-├── pyproject.toml / uv.lock / .python-version
-├── src/helios/
-│   ├── config.py          # paths, budget, Modal GPU list prices
-│   ├── cost.py            # CostLedger (JSONL), GPU job cost estimate, helios-cost CLI
-│   ├── answers.py         # answer normalisation + integer / yes-no / choice validators
-│   └── bench.py           # latency statistics, SmokeCase, atomic JSON writer
-│   # next: datasets/, video/, tools/, agent/, evaluation/, vlm client
-├── modal_app/
-│   ├── common.py          # pinned VLM, GPU, volumes, vllm_image
-│   ├── synthetic.py       # deterministic synthetic frames, chat messages, smoke cases
-│   ├── smoke.py           # GPU smoke test and microbenchmark (modal run)
-│   └── vllm_server.py     # OpenAI-compatible vLLM endpoint (modal deploy)
-├── tests/                 # pytest suite (no GPU needed)
-├── results/               # cost_ledger.jsonl + run artifacts (git-ignored)
-├── data/                  # datasets, videos, frames, indexes (git-ignored)
-└── configs/
-```
-
-## Cost model (Modal, checked 2026-12-22)
-
-| GPU | $/second | $/hour |
-| --- | --- | --- |
-| L4 (default) | 0.000206 | 0.74 |
-| L40S | 0.000553 | 1.99 |
-| A100 40GB | 0.000608 | 2.19 |
-| H100 | 0.001192 | 4.29 |
-
-Modal bills container load time plus processing time, including the idle tail after the last
-input (`SCALEDOWN_SECONDS` in `modal_app/common.py`). Per-call billing is not exposed by Modal
-(hourly buckets per workspace object only), so the smoke job records a clearly labelled
-**estimate**, never a provider-reported figure. See "Smoke test and microbenchmark" below.
-
-Rules for keeping within $12–14:
-
-1. Scale to zero always (`min_containers` unset); deploy nothing that idles.
-2. VLM calls go through the separate vLLM endpoint, never from the same container as the agent
-   loop (no paying for GPU while the controller LLM thinks).
-3. Push the smoke numbers into the budget: eval-set sizes are chosen from measured
-   GPU-seconds/query, not guessed.
-4. Cache VLM responses by `(model revision, prompt, frame hashes, sampling params)` once the
-   client exists.
-
-## Pinned VLM
-
-| | |
-| --- | --- |
-| Model | `cyankiwi/Qwen3-VL-8B-Instruct-AWQ-4bit` |
-| Revision | `914bc902ca94c0135be5aa70f25a616bfc853140` |
-| Serving | vLLM `0.21.0`, OpenAI-compatible, L4, `max_model_len=8192`, `--enforce-eager` |
-| Frame size | 448×256 → 14×8 = 112 visual tokens per frame (patch 16, merge 2); 6 frames ≈ 700 visual tokens |
-| Fallback | `Qwen/Qwen2.5-VL-7B-Instruct-AWQ` if the AWQ build misbehaves |
-
-Weights are cached in the Modal Volume `helios-hf-cache` (`/root/.cache/huggingface`) so cold
-starts do not re-download 7 GB.
-
-## Smoke test and microbenchmark
+**Blocked:** app initialisation fails with `InvalidError('Please add a payment method to use L4
+GPU functions.')` before the local entrypoint runs, so nothing is billed and no result or ledger
+file is written. A Modal account needs an accepted payment method before any GPU function can
+even be created.
 
 `modal_app/smoke.py` runs one short L4 job (`scaledown_window=15 s`, `max_containers=1`) and writes
-`results/smoke-<UTC>.json`, one ledger line, and prints a summary. It answers: does the pinned model
-load on the configured GPU, can it handle text / single-image / multi-image inputs, what does it
-cost in memory and time, and how much did the run cost?
+`results/smoke-<UTC>.json`, one ledger line, and prints a summary. It answers: does the pinned
+model load on the configured GPU, can it handle text / single-image / multi-image inputs, what
+does it cost in memory and time, and how much did the run cost?
 
 **Timings (all wall-clock, `perf_counter`; warm-ups kept separate):**
 
@@ -141,14 +217,13 @@ numbers are this process only and are **not** total GPU usage — driver/NVML fi
 engine runs in a separate process, allocator stats will not include the engine's weights. All of
 this is spelled out in `memory_mib.notes` in the JSON.
 
-**Cases** (`modal_app/synthetic.py`, deterministic Pillow frames): text arithmetic; single-image
+**Cases** (`src/helios/synthetic.py`, deterministic Pillow frames): text arithmetic; single-image
 holding yes/no (lifted frame vs. not-yet-lifted frame); multi-image red-circle counting; pickup
 frame index (first lift = 4); temporal ordering (before/after); last-frame state (floor/carried).
-Each case has a unique id, description, frame list, expected answer, and a validator
+Each case has a unique id, description, frame list, expected answer, and a deterministic validator
 (`helios/answers.py`): integers accept "4", "Frame 4", "The answer is 4." but reject "4 or 5",
 "frames 0 to 5", "14", "4.0"; yes/no rejects ambiguous answers containing both; choice accepts an
-option word only if no other option word is present. Validation is deterministic — no LLM judge.
-`reps` repeated runs of each case also serve as the consistency check.
+option word only if no other option word is present.
 
 **Cost estimate** (`estimate_gpu_job_cost` in `helios/cost.py`, assumptions embedded in every JSON):
 
@@ -161,55 +236,8 @@ option word only if no other option word is present. Validation is deterministic
 - reconcile against `uv run modal billing report --for today --resolution h --show-resources --json`
   (hourly buckets per workspace object — cannot be attributed to one function call).
 
-Result JSON shape (abridged; the full schema is versioned by `schema_version: 1`):
-
-```json
-{
-  "schema_version": 1,
-  "run_id": "smoke-20261222T210000Z",
-  "status": "ok",
-  "invocation": {"spawned_utc": "...", "returned_utc": "...", "client_roundtrip_s": 62.0, "reps": 3},
-  "cost": {
-    "basis": "estimate", "provider_reported": false, "gpu": "L4",
-    "usd_per_gpu_hour": 0.7416, "scaledown_window_s": 15.0,
-    "seconds_basis": "queue_and_startup_plus_container_work",
-    "timing": {"queue_and_startup_s": 4.0, "container_work_s": 56.0, "client_roundtrip_s": 62.0},
-    "estimated_billable_gpu_seconds": 60.0, "estimated_usd": 0.01236,
-    "upper_bound_gpu_seconds": 75.0, "upper_bound_usd": 0.01545,
-    "assumptions": ["Estimate, not provider-reported billing: ..."]
-  },
-  "entry": {"ts": "...", "run_id": "smoke-...", "kind": "gpu_job", "label": "smoke", "usd": 0.01236,
-            "gpu_seconds": 60.0, "gpu": "L4", "wall_seconds": 62.0, "model": "cyankiwi/...", "meta": {}},
-  "payload": {
-    "schema_version": 1,
-    "config": {"model_id": "...", "model_revision": "914bc902...", "vllm_version_requested": "0.21.0",
-               "gpu_requested": "L4", "reps": 3, "sampling": {"temperature": 0.0, "max_tokens": 64, "seed": 0}},
-    "environment": {"gpu_name": "NVIDIA L4", "cuda_version": "...", "torch_version": "...",
-                    "vllm_version": "0.21.0", "python_version": "3.12.x"},
-    "memory_mib": {"cuda_before_load": {}, "cuda_after_load": {}, "cuda_after_bench": {},
-                   "torch_after_load": {}, "torch_after_bench": {}, "nvml": {}, "notes": {}},
-    "timings": {"weights_ready_s": 1.2, "weights_cache_hit": true, "engine_init_s": 45.0,
-                "warmup_s": 3.0, "tests_wall_s": 12.0, "function_wall_s": 56.0,
-                "remote_started_epoch_s": 1766..., "remote_finished_epoch_s": 1766...},
-    "warmups": [{"name": "text", "n_frames": 0, "latency_s": 0.1, "prompt_tokens": 20, "completion_tokens": 2, "finish_reason": "stop", "raw_answer": "ready"}],
-    "tests": [{"case_id": "pickup_first_lift", "category": "multi_image", "n_frames": 6, "expected": "4",
-               "runs": [{"rep": 0, "ok": true, "latency_s": 1.23, "time_to_first_token_s": 0.45,
-                         "prompt_tokens": 745, "cached_prompt_tokens": 0, "completion_tokens": 3,
-                         "output_tokens_per_second": 2.44, "finish_reason": "stop", "truncated": false,
-                         "raw_answer": "4", "normalised_answer": "4", "valid": true}],
-               "n_runs": 3, "n_ok": 3, "n_valid": 3, "n_errors": 0, "passed": true, "consistent": true, "distinct_answers": ["4"]}],
-    "benchmarks": {"multi_image": {"n_runs": 12, "n_ok": 12, "n_errors": 0,
-                                   "latency_s": {"n": 12, "mean": 1.2, "median": 1.2, "min": 1.1, "max": 1.3, "stdev": 0.06},
-                                   "time_to_first_token_s": {}, "prompt_tokens": {}, "cached_prompt_tokens": {},
-                                   "completion_tokens": {}, "output_tokens_per_second": {},
-                                   "cases": ["count_red_last", "pickup_first_lift", "pickup_before_after", "last_frame_state"],
-                                   "n_cases": 4, "n_cases_passed": 4}}
-  }
-}
-```
-
-Values above are illustrative, not measured. A failed call writes `results/smoke-<UTC>_error.json`
-(`status: "failed"`, error type/message, roundtrip, cost fallback) instead.
+Modal list prices used (USD per GPU-second): L4 0.000206, L40S 0.000553, A100 40GB 0.000608,
+H100 0.001192.
 
 **Limitations and things only a real GPU run can confirm:**
 
@@ -221,15 +249,39 @@ Values above are illustrative, not measured. A failed call writes `results/smoke
 - NVML sampling is coarse (~0.1 s) and may be unavailable; it is never required for a run to pass.
 - Costs are list-price estimates; scaledown billing for one-off `modal run` jobs is not observable
   from the client. Modal's billing report is hourly and per-object.
-- A Modal account without a payment method fails at app initialisation (before the local entrypoint
-  runs), so no result/ledger file is written and nothing is billed.
+
+## Repo layout
+
+```
+Helios/
+├── pyproject.toml / uv.lock / .python-version
+├── src/helios/
+│   ├── config.py          # paths, budget, Modal GPU prices, Roboflow prices, .env loader
+│   ├── cost.py            # CostLedger (JSONL), GPU job + Roboflow VLM cost estimates, helios-cost
+│   ├── answers.py         # answer normalisation, parse_yes_no, integer / yes-no / choice validators
+│   ├── bench.py           # latency statistics, SmokeCase, atomic JSON writer
+│   ├── media.py           # PNG base64 encoding, blank image, labelled contact sheets
+│   ├── roboflow.py        # Roboflow Serverless /infer/lmm client (auth, retries, timings)
+│   ├── tools.py           # FrameTools: ask_text / look / storyboard / scan + Observation
+│   ├── synthetic.py       # deterministic synthetic frames, smoke cases
+│   ├── eval_suite.py      # Strategy protocol, OneShotBaseline, suite runner, helios-bench CLI
+│   # next: dataset loaders, frame sampling, video/, agent planner, evaluation metrics
+├── modal_app/
+│   ├── common.py          # pinned VLM, GPU, volumes, vllm_image
+│   ├── smoke.py           # GPU smoke test and microbenchmark (modal run)
+│   └── vllm_server.py     # OpenAI-compatible vLLM endpoint (modal deploy)
+├── tests/                 # pytest suite (no network, no GPU needed)
+├── results/               # cost_ledger.jsonl + run artifacts (git-ignored)
+├── data/                  # datasets, videos, frames, indexes (git-ignored)
+└── configs/
+```
 
 ## Plan (sequence, not calendar)
 
 | Phase | Deliverable | Status |
 | --- | --- | --- |
 | 0. Scaffold | repo, venv, pinned Modal setup, cost ledger | **done** |
-| 1. Eval-first | NExT-GQA + ActivityNet Captions subsets; metric harness (accuracy, IoU, R@K, abstention); **baseline A** (one-shot VLM) | next |
+| 1. Eval-first | NExT-GQA + ActivityNet Captions subsets; metric harness (accuracy, IoU, R@K, abstention); **baseline A** (one-shot VLM) | baseline A on synthetic cases **done**; real datasets + metrics next |
 | 2. Index + retrieve | frame sampling, embeddings on Modal, local FAISS, `search_video`; **baseline B** | |
 | 3. CV tools | `inspect_segment`, `detect_objects`, `track_objects`, `localise_event`; **baseline C** (fixed pipeline) | |
 | 4. Agent | question analysis, tool selection, iteration, evidence ledger, verification, budget/stopping rule; **agent D** | |

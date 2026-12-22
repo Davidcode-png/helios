@@ -6,9 +6,10 @@ from types import SimpleNamespace
 
 import pytest
 
+from helios import synthetic
 from helios.bench import to_jsonable
 from helios.cost import CostLedger, GpuJobTiming
-from modal_app import smoke, synthetic
+from modal_app import smoke
 
 
 def test_cases_have_unique_ids_and_cover_every_category_and_answer_type():

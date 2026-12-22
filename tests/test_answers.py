@@ -4,6 +4,7 @@ import pytest
 
 from helios.answers import (
     normalise_answer,
+    parse_yes_no,
     validate_choice,
     validate_integer,
     validate_yes_no,
@@ -86,6 +87,21 @@ def test_validate_yes_no(answer, expected):
 def test_validate_yes_no_rejects_ambiguous_or_missing(answer):
     assert not validate_yes_no(answer, True)
     assert not validate_yes_no(answer, False)
+
+
+@pytest.mark.parametrize(
+    ("answer", "expected"),
+    [
+        ("Yes.", True),
+        ("No, the person is not holding a bag.", False),
+        ("yes or no", None),
+        ("", None),
+        ("maybe", None),
+        ("4", None),
+    ],
+)
+def test_parse_yes_no(answer, expected):
+    assert parse_yes_no(answer) is expected
 
 
 def test_validate_choice():

@@ -156,6 +156,65 @@ def estimate_gpu_job_cost(
     }
 
 
+ROBOFLOW_COST_ASSUMPTIONS: tuple[str, ...] = (
+    "Estimate from provider-reported execution time, not provider-reported billing: Roboflow "
+    "Serverless bills hosted VLMs at 1 credit per 500 execution seconds (0.002 credits/s; "
+    "https://docs.roboflow.com/deployment/roboflow-cloud/serverless-api/model-pricing, checked "
+    "2026-12-22). No per-call minimum is applied; a 0.1 s minimum (used for some per-image "
+    "billing) would raise credits by up to 2x for the fastest calls.",
+    "Execution seconds come from the x-processing-time response header, falling back to the `time` "
+    "field of the response body. Wall time (network, queueing, cold start) is recorded but not "
+    "billed. If both provider timings are missing, wall time is used as a labelled upper-bound "
+    "fallback.",
+    "Credits are valued at $4.00 each, the prepaid list price ('starting at $4'; "
+    "https://roboflow.com/pricing, checked 2026-12-22). Free-tier credits cost $0 and include 10 "
+    "per month; usd is the replacement value of credits consumed, not a charge.",
+    "The serverless API does not return per-call credit usage and the workspace billing usage report "
+    "is not available for this workspace; the Roboflow app's usage chart and credit balance are "
+    "authoritative. Failed requests (408/429/5xx, transport errors) are not billed and not logged.",
+)
+
+
+def roboflow_vlm_call_cost(
+    *,
+    processing_time_s: float | None,
+    provider_time_s: float | None,
+    wall_seconds: float,
+) -> dict[str, Any]:
+    """Estimate credits and USD for one hosted Roboflow VLM call (assumptions above)."""
+    for name, value in (
+        ("processing_time_s", processing_time_s),
+        ("provider_time_s", provider_time_s),
+    ):
+        if value is not None and (not math.isfinite(value) or value < 0):
+            raise ValueError(f"{name} must be finite and >= 0, got {value}")
+    if not math.isfinite(wall_seconds) or wall_seconds < 0:
+        raise ValueError(f"wall_seconds must be finite and >= 0, got {wall_seconds}")
+    if processing_time_s is not None:
+        execution_s, basis, provider_timing = (
+            float(processing_time_s),
+            "x-processing-time_header",
+            True,
+        )
+    elif provider_time_s is not None:
+        execution_s, basis, provider_timing = float(provider_time_s), "response_body_time", True
+    else:
+        execution_s, basis, provider_timing = float(wall_seconds), "wall_time_fallback", False
+    credits = execution_s * config.ROBOFLOW_CREDITS_PER_EXECUTION_SECOND
+    return {
+        "basis": "estimate",
+        "provider_reported_timing": provider_timing,
+        "seconds_basis": basis,
+        "execution_seconds": round(execution_s, 6),
+        "credits": round(credits, 8),
+        "usd_per_credit": config.ROBOFLOW_CREDIT_USD,
+        "execution_seconds_per_credit": config.ROBOFLOW_EXECUTION_SECONDS_PER_CREDIT,
+        "estimated_usd": round(credits * config.ROBOFLOW_CREDIT_USD, 6),
+        "wall_seconds": round(float(wall_seconds), 4),
+        "assumptions": list(ROBOFLOW_COST_ASSUMPTIONS),
+    }
+
+
 @dataclass(frozen=True)
 class CostEntry:
     """One billable operation."""
@@ -219,6 +278,13 @@ class CostLedger:
     def remaining_usd(self) -> float:
         return self.budget_usd - self.total_usd()
 
+    def roboflow_credits(self) -> float:
+        return sum(
+            float(e.meta.get("credits", 0.0))
+            for e in self.entries()
+            if e.meta.get("provider") == "roboflow_serverless"
+        )
+
     def summary(self) -> str:
         entries = self.entries()
         lines: list[str] = []
@@ -227,13 +293,21 @@ class CostLedger:
         else:
             lines.append(f"Ledger: {self.path} ({len(entries)} entries)")
             lines.append("")
-            lines.append(f"{'run_id':<28} {'kind':<16} {'usd':>9}")
-            for run_id, usd in sorted(self.by_run().items(), key=lambda kv: kv[0]):
-                lines.append(f"{run_id:<28} {'(run total)':<16} {usd:>9.4f}")
+            by_run = sorted(self.by_run().items(), key=lambda kv: kv[0])
+            width = max(28, max(len(run_id) for run_id, _ in by_run) + 2)
+            lines.append(f"{'run_id':<{width}} {'kind':<16} {'usd':>9}")
+            for run_id, usd in by_run:
+                lines.append(f"{run_id:<{width}} {'(run total)':<16} {usd:>9.4f}")
             lines.append("")
             lines.append("By kind:")
             for kind, usd in sorted(self.by_kind().items()):
                 lines.append(f"  {kind:<16} ${usd:.4f}")
+            credits = self.roboflow_credits()
+            if credits > 0:
+                lines.append(
+                    f"Roboflow credits (est.): {credits:.4f} "
+                    f"(free tier includes {config.ROBOFLOW_FREE_CREDITS_PER_MONTH:g}/month)"
+                )
         lines.append("")
         lines.append(f"Spent:     ${self.total_usd():.4f}")
         lines.append(f"Budget:    ${self.budget_usd:.2f}")

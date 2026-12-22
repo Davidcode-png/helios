@@ -35,14 +35,19 @@ def validate_integer(answer: str, expected: int) -> bool:
     return numbers == {expected}
 
 
-def validate_yes_no(answer: str, expected: bool) -> bool:
-    """True when the answer contains yes-words or no-words, but not both."""
+def parse_yes_no(answer: str) -> bool | None:
+    """True/False if the answer has yes-words or no-words but not both; None if ambiguous."""
     words = _WORD.findall(normalise_answer(answer))
     says_yes = any(word in _YES_WORDS for word in words)
     says_no = any(word in _NO_WORDS for word in words)
     if says_yes == says_no:
-        return False
-    return says_yes if expected else says_no
+        return None
+    return says_yes
+
+
+def validate_yes_no(answer: str, expected: bool) -> bool:
+    """True when the answer unambiguously says yes/no and matches ``expected``."""
+    return parse_yes_no(answer) is expected
 
 
 def validate_choice(answer: str, expected: str, options: Sequence[str]) -> bool:
