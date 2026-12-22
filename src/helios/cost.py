@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -44,6 +45,115 @@ def token_cost_usd(
     return (
         prompt_tokens * usd_per_million_prompt + completion_tokens * usd_per_million_completion
     ) / 1_000_000
+
+
+COST_ESTIMATE_ASSUMPTIONS: tuple[str, ...] = (
+    "Estimate, not provider-reported billing: USD = estimated billable GPU-seconds x Modal list "
+    "price for the requested GPU (https://modal.com/pricing, checked 2026-12-22).",
+    "Point estimate = (remote start - local spawn) + (remote return - remote start), i.e. queue "
+    "wait + container startup + container work. Counting the unobservable queue wait as billable "
+    "is a deliberate conservative margin.",
+    "Remote container wall time (function body start to return) excludes any container setup Modal "
+    "does before the function body runs, and includes weight download/load, engine init, warm-up "
+    "and timed calls.",
+    "The scaledown window is added only to the upper bound. A one-off `modal run` container is "
+    "expected to be torn down at exit; if a tail is billed anyway, the upper bound covers it.",
+    "When remote timestamps are missing (failed call), the whole client round trip is used as a "
+    "conservative fallback because it is unknown whether the container started.",
+    "Modal's billing report is bucketed hourly per workspace object and cannot attribute cost to "
+    "one function call; use `uv run modal billing report --for today --resolution h "
+    "--show-resources --json` to reconcile manually.",
+)
+
+
+@dataclass(frozen=True)
+class GpuJobTiming:
+    """Unix-epoch timestamps (seconds) around one remote GPU job."""
+
+    spawned_epoch_s: float
+    remote_started_epoch_s: float | None
+    remote_finished_epoch_s: float | None
+    returned_epoch_s: float
+
+    @property
+    def has_remote_timestamps(self) -> bool:
+        return self.remote_started_epoch_s is not None and self.remote_finished_epoch_s is not None
+
+    @property
+    def queue_and_startup_s(self) -> float:
+        if self.remote_started_epoch_s is None:
+            return 0.0
+        return max(0.0, self.remote_started_epoch_s - self.spawned_epoch_s)
+
+    @property
+    def container_work_s(self) -> float:
+        if not self.has_remote_timestamps:
+            return 0.0
+        assert self.remote_started_epoch_s is not None and self.remote_finished_epoch_s is not None
+        return max(0.0, self.remote_finished_epoch_s - self.remote_started_epoch_s)
+
+    @property
+    def client_roundtrip_s(self) -> float:
+        return max(0.0, self.returned_epoch_s - self.spawned_epoch_s)
+
+
+def _optional_round(value: float | None, digits: int) -> float | None:
+    return None if value is None else round(value, digits)
+
+
+def estimate_gpu_job_cost(
+    timing: GpuJobTiming, gpu: str, scaledown_window_s: float = 0.0
+) -> dict[str, Any]:
+    """Conservative cost estimate for one GPU job at Modal list price.
+
+    Assumptions are documented in ``COST_ESTIMATE_ASSUMPTIONS``. Not provider-reported billing.
+    """
+    if not math.isfinite(scaledown_window_s) or scaledown_window_s < 0:
+        raise ValueError(f"scaledown_window_s must be finite and >= 0, got {scaledown_window_s}")
+    if not all(
+        math.isfinite(value)
+        for value in (
+            timing.spawned_epoch_s,
+            timing.returned_epoch_s,
+            *(
+                value
+                for value in (timing.remote_started_epoch_s, timing.remote_finished_epoch_s)
+                if value is not None
+            ),
+        )
+    ):
+        raise ValueError("timing timestamps must be finite")
+    rate = gpu_cost_usd(gpu, 1.0)
+    if timing.has_remote_timestamps:
+        estimated_s = timing.queue_and_startup_s + timing.container_work_s
+        seconds_basis = "queue_and_startup_plus_container_work"
+    else:
+        estimated_s = timing.client_roundtrip_s
+        seconds_basis = "client_roundtrip_fallback"
+    upper_s = estimated_s + scaledown_window_s
+    return {
+        "basis": "estimate",
+        "provider_reported": False,
+        "gpu": gpu,
+        "usd_per_gpu_second": rate,
+        "usd_per_gpu_hour": round(rate * 3600, 4),
+        "scaledown_window_s": round(float(scaledown_window_s), 3),
+        "seconds_basis": seconds_basis,
+        "timing": {
+            "spawned_epoch_s": round(timing.spawned_epoch_s, 3),
+            "remote_started_epoch_s": _optional_round(timing.remote_started_epoch_s, 3),
+            "remote_finished_epoch_s": _optional_round(timing.remote_finished_epoch_s, 3),
+            "returned_epoch_s": round(timing.returned_epoch_s, 3),
+            "queue_and_startup_s": round(timing.queue_and_startup_s, 3),
+            "container_work_s": round(timing.container_work_s, 3),
+            "client_roundtrip_s": round(timing.client_roundtrip_s, 3),
+        },
+        "estimated_billable_gpu_seconds": round(estimated_s, 2),
+        "upper_bound_gpu_seconds": round(upper_s, 2),
+        "estimated_usd": round(gpu_cost_usd(gpu, estimated_s), 6),
+        "upper_bound_usd": round(gpu_cost_usd(gpu, upper_s), 6),
+        "assumptions": list(COST_ESTIMATE_ASSUMPTIONS),
+    }
 
 
 @dataclass(frozen=True)
@@ -134,7 +244,9 @@ class CostLedger:
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Show the Helios cost ledger.")
     parser.add_argument("--ledger", default=None, help="Path to ledger JSONL (default: config)")
-    parser.add_argument("--budget", type=float, default=None, help="Budget in USD (default: config)")
+    parser.add_argument(
+        "--budget", type=float, default=None, help="Budget in USD (default: config)"
+    )
     parser.add_argument("--tail", type=int, default=0, help="Print the last N entries as JSON")
     args = parser.parse_args(argv)
 

@@ -19,6 +19,7 @@ import modal
 
 from modal_app.common import (
     GPU,
+    GPU_MEMORY_UTILIZATION,
     LIMIT_MM_PER_PROMPT,
     MAX_MODEL_LEN,
     MAX_NUM_SEQS,
@@ -61,7 +62,7 @@ def serve() -> None:
         "--max-num-seqs",
         str(MAX_NUM_SEQS),
         "--gpu-memory-utilization",
-        "0.85",
+        str(GPU_MEMORY_UTILIZATION),
         "--limit-mm-per-prompt",
         json.dumps(LIMIT_MM_PER_PROMPT),
         "--enforce-eager",

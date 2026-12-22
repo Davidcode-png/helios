@@ -17,6 +17,7 @@ VLLM_PORT = 8000
 MAX_MODEL_LEN = 8192
 MAX_NUM_SEQS = 8
 LIMIT_MM_PER_PROMPT = {"image": 16, "video": 0}
+GPU_MEMORY_UTILIZATION = 0.85
 SCALEDOWN_SECONDS = 60
 
 hf_cache = modal.Volume.from_name("helios-hf-cache", create_if_missing=True)
@@ -27,5 +28,5 @@ vllm_image = (
     modal.Image.debian_slim(python_version="3.12")
     .uv_pip_install(f"vllm=={VLLM_VERSION}", "pillow")
     .env({"HF_XET_HIGH_PERFORMANCE": "1"})
-    .add_local_python_source("modal_app")
+    .add_local_python_source("modal_app", "helios")
 )

@@ -6,8 +6,11 @@ import pytest
 
 from helios import config
 from helios.cost import (
+    COST_ESTIMATE_ASSUMPTIONS,
     CostEntry,
     CostLedger,
+    GpuJobTiming,
+    estimate_gpu_job_cost,
     gpu_cost_usd,
     main,
     token_cost_usd,
@@ -93,3 +96,85 @@ def test_cli_prints_summary(tmp_path, capsys):
 def test_default_ledger_lives_under_results():
     assert config.COST_LEDGER.parent == config.RESULTS_DIR
     assert config.BUDGET_USD == 13.0
+
+
+def test_gpu_job_timing_components():
+    timing = GpuJobTiming(
+        spawned_epoch_s=100.0,
+        remote_started_epoch_s=104.0,
+        remote_finished_epoch_s=160.0,
+        returned_epoch_s=162.0,
+    )
+    assert timing.has_remote_timestamps
+    assert timing.queue_and_startup_s == pytest.approx(4.0)
+    assert timing.container_work_s == pytest.approx(56.0)
+    assert timing.client_roundtrip_s == pytest.approx(62.0)
+
+
+def test_gpu_job_timing_clamps_out_of_order_and_missing_timestamps():
+    skewed = GpuJobTiming(105.0, 100.0, 99.0, 98.0)
+    assert skewed.queue_and_startup_s == 0.0
+    assert skewed.container_work_s == 0.0
+    assert skewed.client_roundtrip_s == 0.0
+
+    started_only = GpuJobTiming(100.0, 104.0, None, 120.0)
+    assert not started_only.has_remote_timestamps
+    assert started_only.queue_and_startup_s == pytest.approx(4.0)
+    assert started_only.container_work_s == 0.0
+    assert started_only.client_roundtrip_s == pytest.approx(20.0)
+
+
+def test_estimate_gpu_job_cost_point_and_upper_bound():
+    timing = GpuJobTiming(100.0, 104.0, 160.0, 162.0)
+    cost = estimate_gpu_job_cost(timing, "L4", scaledown_window_s=15.0)
+
+    assert cost["basis"] == "estimate"
+    assert cost["provider_reported"] is False
+    assert cost["gpu"] == "L4"
+    assert cost["usd_per_gpu_hour"] == pytest.approx(0.7416)
+    assert cost["seconds_basis"] == "queue_and_startup_plus_container_work"
+    assert cost["timing"]["queue_and_startup_s"] == pytest.approx(4.0)
+    assert cost["timing"]["container_work_s"] == pytest.approx(56.0)
+    assert cost["timing"]["client_roundtrip_s"] == pytest.approx(62.0)
+    assert cost["estimated_billable_gpu_seconds"] == pytest.approx(60.0)
+    assert cost["upper_bound_gpu_seconds"] == pytest.approx(75.0)
+    assert cost["estimated_usd"] == pytest.approx(60 * 0.000206)
+    assert cost["estimated_usd"] == pytest.approx(0.01236)
+    assert cost["upper_bound_usd"] == pytest.approx(75 * 0.000206)
+    assert cost["upper_bound_usd"] == pytest.approx(0.01545)
+    assert cost["assumptions"] == list(COST_ESTIMATE_ASSUMPTIONS)
+    assert any("not provider-reported" in line.lower() for line in cost["assumptions"])
+
+
+def test_estimate_gpu_job_cost_without_scaledown_and_with_fallback():
+    timing = GpuJobTiming(100.0, 104.0, 160.0, 162.0)
+    cost = estimate_gpu_job_cost(timing, "L4")
+    assert cost["upper_bound_gpu_seconds"] == pytest.approx(cost["estimated_billable_gpu_seconds"])
+    assert cost["scaledown_window_s"] == 0.0
+
+    failed = GpuJobTiming(100.0, None, None, 110.0)
+    fallback = estimate_gpu_job_cost(failed, "L4")
+    assert fallback["seconds_basis"] == "client_roundtrip_fallback"
+    assert fallback["timing"]["remote_started_epoch_s"] is None
+    assert fallback["timing"]["remote_finished_epoch_s"] is None
+    assert fallback["estimated_billable_gpu_seconds"] == pytest.approx(10.0)
+    assert fallback["estimated_usd"] == pytest.approx(0.00206)
+
+
+def test_estimate_gpu_job_cost_uses_other_gpu_rates():
+    timing = GpuJobTiming(0.0, 0.0, 100.0, 100.0)
+    cost = estimate_gpu_job_cost(timing, "H100")
+    assert cost["usd_per_gpu_hour"] == pytest.approx(4.2912)
+    assert cost["estimated_usd"] == pytest.approx(0.1192)
+
+
+def test_estimate_gpu_job_cost_rejects_bad_inputs():
+    timing = GpuJobTiming(100.0, 104.0, 160.0, 162.0)
+    with pytest.raises(ValueError):
+        estimate_gpu_job_cost(timing, "L4", scaledown_window_s=-1.0)
+    with pytest.raises(ValueError):
+        estimate_gpu_job_cost(timing, "L4", scaledown_window_s=float("nan"))
+    with pytest.raises(KeyError):
+        estimate_gpu_job_cost(timing, "RTX-9990")
+    with pytest.raises(ValueError):
+        estimate_gpu_job_cost(GpuJobTiming(float("nan"), None, None, 1.0), "L4")
