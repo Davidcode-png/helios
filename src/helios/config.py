@@ -41,6 +41,22 @@ ROBOFLOW_CREDITS_PER_EXECUTION_SECOND = 1.0 / ROBOFLOW_EXECUTION_SECONDS_PER_CRE
 ROBOFLOW_CREDIT_USD = 4.0
 ROBOFLOW_FREE_CREDITS_PER_MONTH = 10.0
 
+# Google AI Studio (Gemini Developer API) controller LLM.
+GEMINI_BASE_URL = os.environ.get(
+    "HELIOS_GEMINI_BASE_URL", "https://generativelanguage.googleapis.com"
+)
+GEMINI_MODEL = os.environ.get("HELIOS_GEMINI_MODEL", "gemini-3.5-flash-lite")
+GEMINI_THINKING_LEVEL = os.environ.get("HELIOS_GEMINI_THINKING_LEVEL", "minimal")
+
+# Paid-tier list prices in USD per 1M tokens: (input, output incl. thinking tokens).
+# https://ai.google.dev/gemini-api/docs/pricing (checked 2026-12-22). The free tier is $0 for
+# these models; usd in the ledger values tokens at the paid list price.
+GEMINI_PRICING_USD_PER_MILLION: dict[str, tuple[float, float]] = {
+    "gemini-3.5-flash-lite": (0.30, 2.50),
+    "gemini-3.1-flash-lite": (0.25, 1.50),
+}
+GEMINI_FREE_TIER_MODELS = frozenset(GEMINI_PRICING_USD_PER_MILLION)
+
 
 def load_env(path: Path | None = None) -> None:
     """Load KEY=VALUE lines from .env into os.environ; existing variables win."""

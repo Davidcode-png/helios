@@ -8,8 +8,9 @@ Working title: *Evidence-Grounded Video Question Answering through Autonomous To
 Iterative Temporal Investigation.*
 
 Status: **first vertical slice** — cost ledger, a working **Roboflow hosted-inference path** with
-the one-shot baseline evaluated on the synthetic smoke cases, and a hardened **Modal GPU smoke
-test** that is currently paused because the Modal account has no accepted payment method.
+the one-shot baseline, a working **agent loop** driven by a Google AI Studio **Gemini controller**,
+both evaluated on the synthetic smoke cases, and a hardened **Modal GPU smoke test** that is
+currently paused because the Modal account has no accepted payment method.
 
 ## Constraints this repo is designed around
 
@@ -18,8 +19,9 @@ test** that is currently paused because the Modal account has no accepted paymen
   L4) is written and unit-tested but blocked at app start by Modal's payment-method check; it stays
   in the repo for a later self-hosted VLM.
 - **Budget: $12–14 total.** Modal spend is real USD; Roboflow usage is metered in credits (free
-  tier: 10 credits/month) and valued in USD at the prepaid list price for budget accounting. Every
-  call is appended to `results/cost_ledger.jsonl`; check it with `uv run helios-cost`.
+  tier: 10 credits/month) and valued in USD at the prepaid list price; Gemini controller tokens
+  are valued at Google's paid-tier list price (free tier: $0). Every call is appended to
+  `results/cost_ledger.jsonl`; check it with `uv run helios-cost`.
 - **Evaluation first.** Deterministic validators, no LLM judge; metric harness and baselines come
   before the agent (see plan below).
 - **No hard model pin.** `qwen3vl-2b-instruct` is what the Roboflow Serverless tier actually serves
@@ -33,15 +35,18 @@ Requires [uv](https://docs.astral.sh/uv/).
 uv sync                                              # Python 3.11 venv in .venv + project install
 uv run pytest                                        # unit tests (no network, no GPU)
 echo "ROBOFLOW_API_KEY=..." > .env                  # git-ignored; or export ROBOFLOW_API_KEY
+echo "GEMINI_API_KEY=..." >> .env                   # Google AI Studio key for the agent controller
 uv run helios-bench                                  # Baseline A on the 7 synthetic cases (Roboflow)
+uv run helios-bench --strategy agent                 # agent loop: Gemini controller + Roboflow tools
 uv run helios-bench --case count_red_last            # one case only
-uv run helios-bench --help                           # --model, --max-new-tokens, --out, --ledger, --no-ledger
+uv run helios-bench --strategy agent --max-steps 4 --thinking-level low   # controller knobs
+uv run helios-bench --help                           # --model, --controller-model, --max-steps, --thinking-level, --out, --ledger, --no-ledger
 uv run helios-cost                                   # spend so far vs. budget
 ```
 
-`.env` is read on first use and never overrides variables already set in the environment. The API
-key is sent only in the `Authorization` header and is redacted from error messages; it is never
-printed or written to results.
+`.env` is read on first use and never overrides variables already set in the environment. Each API
+key is sent only in its own auth header (`Authorization` for Roboflow, `x-goog-api-key` for
+Gemini) and is redacted from error messages; it is never printed or written to results.
 
 ## Roboflow hosted path (current)
 
@@ -159,14 +164,99 @@ the same way. Failed requests are not billed and are not logged to the ledger.
   calls at the 0.05–0.25 s per warm call seen here).
 - Failed requests (408/429/5xx, transport errors) are not billed; the client retries them up to 3
   attempts with 0.5 s / 1.0 s backoff. Other 4xx are not retried.
-- `helios-cost` sums imputed USD across Modal and Roboflow entries and prints
-  `Roboflow credits (est.): X (free tier includes 10/month)`.
+- `helios-cost` sums imputed USD across Modal, Roboflow and Gemini controller entries and prints
+  `Roboflow credits (est.): X (free tier includes 10/month)`; controller calls show up as
+  `controller_call`.
 - Third-party models in Workflows (OpenAI/Anthropic/Gemini/Grok and OpenRouter at $2 OpenRouter
   usage per credit) are billed at token rates on roboflow.com/credits, but **the Roboflow-managed
   key is paid-plan only**: on this free-tier workspace an `openrouter@v3` block and a
   `google_gemini@v6` block using `rf_key:account` both returned HTTP 403 ("Roboflow-managed ...
   API keys are only available to workspaces on a paid plan"; probed 2026-12-22). Third-party
   models need your own provider key; the free-tier 10 credits cover Roboflow-hosted models only.
+
+## Agent loop (Gemini controller)
+
+`helios-bench --strategy agent` replaces the single call with a bounded tool-selection loop
+(`AgentController` in `src/helios/agent.py`). A controller LLM reads the question, chooses one
+`FrameTools` action per turn, reads the observation, and stops with a final answer. Controller
+calls go straight to the Google AI Studio Gemini API through `src/helios/gemini.py`
+(`POST https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent`,
+`x-goog-api-key` header, key from `GEMINI_API_KEY` in `.env` or the environment).
+
+**Live probes (2026-12-22):**
+
+| Check | Result |
+| --- | --- |
+| `GET /v1beta/models` | 200, 75 models for this key |
+| `gemini-2.5-flash-lite` | HTTP 404: "no longer available to new users ... use models/gemini-3.5-flash-lite" |
+| `gemini-3.5-flash-lite`, no `thinkingConfig` | one call returned a transient HTTP 503 ("high demand"); the client retries 429/5xx and transport errors (3 attempts, 0.5 s / 1.0 s backoff) |
+| `gemini-3.5-flash-lite` + `thinkingConfig: {thinkingLevel: "minimal"}` | 200; `pong` in 1.41 s; 14 prompt / 1 candidate tokens, no `thoughtsTokenCount` |
+| `thinkingLevel: "high"` | 200; `thoughtsTokenCount: 94`, `totalTokenCount: 109` = 14 prompt + 1 candidate + 94 thoughts |
+| `responseMimeType: "application/json"` + `responseSchema` | 200; returns one JSON object matching the schema |
+| Multi-turn loop without echoing `thoughtSignature` | 200 on both turns |
+
+**Action contract.** Each controller reply is one JSON object validated by `parse_action`:
+`{"action": "look", "frame_indices": [i], "prompt": "..."}` (one frame),
+`{"action": "storyboard", "frame_indices": [i, j, ...], "prompt": "..."}` (contact sheet),
+`{"action": "scan", "frame_indices": [...], "prompt": "<yes/no predicate>"}` (one `look` per
+frame; the observation also includes a deterministic `yes=[...], no=[...], unclear=[...]` read
+via `parse_yes_no`), `{"action": "ask_text", "prompt": "..."}`, or
+`{"action": "final", "answer": "..."}`. The reply format is enforced with Gemini's
+`responseMimeType: "application/json"` + `responseSchema`; an invalid reply (bad JSON, bad frame
+index, empty prompt/answer) is fed back as a correction message and consumes one step.
+
+**Loop and stopping rule.** `--max-steps` (default 6) bounds controller replies per case,
+including the final answer. The last allowed reply uses a `final`-only schema and system
+instruction, so a case always ends with an answer or an `AgentError`; `--max-steps 1` means
+answer with no tools. Every tool call is a normal `vlm_call` in the ledger; every successful
+controller call is logged as one `controller_call` entry (model, prompt/completion tokens, USD,
+`candidate_tokens`, `thought_tokens`, `thinking_level`, `response_id`, `attempts`,
+`forced_final`). The per-case result JSON gains `controller` (the full step trace: reply text,
+action, observation, tokens, USD) and `controller_usd`; `usd` is tools + controller. Failed calls
+are not logged; a `GeminiError` is recorded per case and HTTP 401/403 aborts the suite.
+
+**Controller cost model (checked 2026-12-22).**
+
+- Token counts are provider-reported (`usageMetadata`: `promptTokenCount`,
+  `candidatesTokenCount`, `thoughtsTokenCount`). Thinking tokens are billed at the output rate,
+  so `completion_tokens = candidatesTokenCount + thoughtsTokenCount`.
+- `gemini-3.5-flash-lite` (default; `--controller-model` overrides): paid-tier list **$0.30/M
+  input, $2.50/M output**; the free tier is **free of charge** (free-tier prompts/outputs may be
+  used by Google to improve its products). `gemini-3.1-flash-lite` is also priced in config
+  ($0.25/M input, $1.50/M output).
+- The ledger values tokens at the paid-tier list price for budget accounting; on the free tier
+  `usd` is the list value of the tokens used, not a charge. Reconcile with Google AI Studio usage.
+- Free-tier rate limits vary by model (requests/tokens per minute, requests per day; the daily
+  quota resets at midnight Pacific); see AI Studio's rate-limit page for the live numbers.
+
+**Agent result** (`uv run helios-bench --strategy agent`, run
+`roboflow-agent-20261222T221035Z`, 7 cases, controller `gemini-3.5-flash-lite` at
+`thinkingLevel=minimal`, `max_steps=6`, `max_output_tokens=512`, same Roboflow model as baseline,
+one run):
+
+| case | category | steps | tool calls | raw answer | expected | pass | wall (s) |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `text_addition` | text | 1 | 0 | 42 | 42 | yes | 3.25 |
+| `single_holding_yes` | single_image | 2 | 1 look | yes | yes | yes | 3.00 |
+| `single_holding_no` | single_image | 2 | 1 look | no | no | yes | 10.02 |
+| `count_red_last` | multi_image | 3 | 2 look | 5 | 3 | **no** | 4.72 |
+| `pickup_first_lift` | multi_image | 2 | 1 storyboard | 3 | 4 | **no** | 3.04 |
+| `pickup_before_after` | multi_image | 2 | 1 storyboard | before | before | yes | 5.92 |
+| `last_frame_state` | multi_image | 2 | 1 look | carried | carried | yes | 6.46 |
+
+**5/7 (71.4%)** — text 1/1, single_image 2/2, multi_image 2/4. Controller: 14 calls, 6,405 in /
+446 out tokens (0 thinking tokens), est. **$0.0030** at paid-tier list. Tools: 7 Roboflow calls,
+1.859 s provider execution, 0.0037 credits ≈ **$0.0149** imputed. Total est. **$0.0179**; wall
+36.43 s. The one-shot baseline scored 6/7 on the same 7 cases.
+
+Both misses come from trusting the 2B Roboflow VLM, not from loop errors. On `count_red_last`
+the first `look` answered "I can't see the image, but I can help you count the red circles in
+it."; the controller retried `look` with a rewording and the model then returned a confident "5"
+(an earlier single-case agent run, `roboflow-agent-20261222T221018Z`, got 3 from one `look`). On
+`pickup_first_lift` the storyboard observation said "first lifted ... in Frame 3" and also
+claimed frame 4 was still on the floor; the controller repeated the claim. Earlier probing
+already showed the 2B storyboard's "first lifted" answer flipping between Frame 3 and Frame 4
+with prompt and layout. n = 7, one run: this is not evidence that the agent beats one-shot.
 
 ## Modal path (paused: payment method required)
 
@@ -266,10 +356,12 @@ Helios/
 │   ├── bench.py           # latency statistics, SmokeCase, atomic JSON writer
 │   ├── media.py           # PNG base64 encoding, blank image, labelled contact sheets
 │   ├── roboflow.py        # Roboflow Serverless /infer/lmm client (auth, retries, timings)
+│   ├── gemini.py          # Google AI Studio generateContent client (controller LLM)
+│   ├── agent.py           # AgentController: JSON action loop over FrameTools, trace, stopping rule
 │   ├── tools.py           # FrameTools: ask_text / look / storyboard / scan + Observation
 │   ├── synthetic.py       # deterministic synthetic frames, smoke cases
 │   ├── eval_suite.py      # Strategy protocol, OneShotBaseline, suite runner, helios-bench CLI
-│   # next: dataset loaders, frame sampling, video/, agent planner, evaluation metrics
+│   # next: dataset loaders, frame sampling, video/, verification, budget-aware stopping, metrics
 ├── modal_app/
 │   ├── common.py          # pinned VLM, GPU, volumes, vllm_image
 │   ├── smoke.py           # GPU smoke test and microbenchmark (modal run)
@@ -288,7 +380,7 @@ Helios/
 | 1. Eval-first | NExT-GQA + ActivityNet Captions subsets; metric harness (accuracy, IoU, R@K, abstention); **baseline A** (one-shot VLM) | baseline A on synthetic cases **done**; real datasets + metrics next |
 | 2. Index + retrieve | frame sampling, embeddings on Modal, local FAISS, `search_video`; **baseline B** | |
 | 3. CV tools | `inspect_segment`, `detect_objects`, `track_objects`, `localise_event`; **baseline C** (fixed pipeline) | |
-| 4. Agent | question analysis, tool selection, iteration, evidence ledger, verification, budget/stopping rule; **agent D** | |
+| 4. Agent | question analysis, tool selection, iteration, evidence ledger, verification, budget/stopping rule; **agent D** | controller loop + JSON action schema + step bound on synthetic cases **done**; evidence ledger on real videos, verification and budget-aware stopping next |
 | 5. Evaluation | locked test set; experiments 1–4; ablations (no iteration, no verification, fixed order, budget sweep) | |
 | 6. Calibration + demo | risk–coverage, error taxonomy, minimal viewer, write-up | |
 

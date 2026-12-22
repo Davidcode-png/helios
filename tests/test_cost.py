@@ -7,11 +7,13 @@ import pytest
 from helios import config
 from helios.cost import (
     COST_ESTIMATE_ASSUMPTIONS,
+    GEMINI_COST_ASSUMPTIONS,
     ROBOFLOW_COST_ASSUMPTIONS,
     CostEntry,
     CostLedger,
     GpuJobTiming,
     estimate_gpu_job_cost,
+    gemini_call_cost,
     gpu_cost_usd,
     main,
     roboflow_vlm_call_cost,
@@ -217,6 +219,59 @@ def test_roboflow_constants_match_documented_pricing():
     assert config.ROBOFLOW_CREDIT_USD == 4.0
     assert config.ROBOFLOW_FREE_CREDITS_PER_MONTH == 10.0
     assert config.ROBOFLOW_VLM_MODEL == "qwen3vl-2b-instruct"
+
+
+def test_gemini_constants_match_documented_pricing():
+    assert config.GEMINI_MODEL == "gemini-3.5-flash-lite"
+    assert config.GEMINI_THINKING_LEVEL == "minimal"
+    assert config.GEMINI_PRICING_USD_PER_MILLION["gemini-3.5-flash-lite"] == (0.30, 2.50)
+    assert config.GEMINI_PRICING_USD_PER_MILLION["gemini-3.1-flash-lite"] == (0.25, 1.50)
+    assert "gemini-3.5-flash-lite" in config.GEMINI_FREE_TIER_MODELS
+
+
+def test_gemini_call_cost_bills_thinking_tokens_as_output():
+    cost = gemini_call_cost(
+        model="gemini-3.5-flash-lite",
+        prompt_tokens=1_000_000,
+        candidate_tokens=400_000,
+        thought_tokens=600_000,
+    )
+    assert cost["basis"] == "estimate"
+    assert cost["pricing"] == "paid_tier_list"
+    assert cost["model"] == "gemini-3.5-flash-lite"
+    assert cost["prompt_tokens"] == 1_000_000
+    assert cost["candidate_tokens"] == 400_000
+    assert cost["thought_tokens"] == 600_000
+    assert cost["completion_tokens"] == 1_000_000
+    assert cost["input_usd_per_million"] == 0.30
+    assert cost["output_usd_per_million"] == 2.50
+    assert cost["free_tier_eligible"] is True
+    assert cost["estimated_usd"] == pytest.approx(0.30 + 2.50)
+    assert cost["assumptions"] == list(GEMINI_COST_ASSUMPTIONS)
+    assert any("not provider-reported billing" in line.lower() for line in cost["assumptions"])
+
+    no_thinking = gemini_call_cost(
+        model="gemini-3.5-flash-lite", prompt_tokens=14, candidate_tokens=1
+    )
+    assert no_thinking["thought_tokens"] == 0
+    assert no_thinking["completion_tokens"] == 1
+    assert no_thinking["estimated_usd"] == pytest.approx(
+        (14 * 0.30 + 1 * 2.50) / 1_000_000, abs=1e-6
+    )
+
+
+def test_gemini_call_cost_rejects_unknown_model_and_bad_tokens():
+    with pytest.raises(KeyError, match=r"gemini-3\.5-flash-lite"):
+        gemini_call_cost(model="gemini-9", prompt_tokens=1, candidate_tokens=1)
+    for kwargs in (
+        {"prompt_tokens": -1, "candidate_tokens": 0},
+        {"prompt_tokens": 0, "candidate_tokens": -1},
+        {"prompt_tokens": 0, "candidate_tokens": 0, "thought_tokens": -1},
+        {"prompt_tokens": 1.5, "candidate_tokens": 0},
+        {"prompt_tokens": True, "candidate_tokens": 0},
+    ):
+        with pytest.raises(ValueError):
+            gemini_call_cost(model="gemini-3.5-flash-lite", **kwargs)
 
 
 def test_ledger_roboflow_credits_and_summary_line(tmp_path):

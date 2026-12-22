@@ -215,6 +215,58 @@ def roboflow_vlm_call_cost(
     }
 
 
+GEMINI_COST_ASSUMPTIONS: tuple[str, ...] = (
+    "Estimate, not provider-reported billing: token counts are provider-reported in usageMetadata "
+    "(promptTokenCount, candidatesTokenCount, thoughtsTokenCount), priced at Google AI Studio "
+    "paid-tier list prices (https://ai.google.dev/gemini-api/docs/pricing, checked 2026-12-22).",
+    "Thinking tokens (thoughtsTokenCount) are billed at the output rate, so completion_tokens = "
+    "candidatesTokenCount + thoughtsTokenCount.",
+    "On the free tier list price is $0; usd is the paid-tier list value of the tokens used, for "
+    "budget accounting, not a charge. Free-tier prompts and outputs may be used by Google to "
+    "improve its products. Reconcile against Google AI Studio usage/billing reports.",
+    "Failed requests (408/429/5xx, transport errors) are not billed and not logged; one "
+    "controller_call ledger entry is written per successful call.",
+)
+
+
+def gemini_call_cost(
+    *,
+    model: str,
+    prompt_tokens: int,
+    candidate_tokens: int,
+    thought_tokens: int = 0,
+) -> dict[str, Any]:
+    """Estimate USD for one Gemini generateContent call from provider-reported token counts."""
+    for name, value in (
+        ("prompt_tokens", prompt_tokens),
+        ("candidate_tokens", candidate_tokens),
+        ("thought_tokens", thought_tokens),
+    ):
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            raise ValueError(f"{name} must be an int >= 0, got {value!r}")
+    try:
+        input_rate, output_rate = config.GEMINI_PRICING_USD_PER_MILLION[model]
+    except KeyError:
+        known = ", ".join(sorted(config.GEMINI_PRICING_USD_PER_MILLION))
+        raise KeyError(f"unknown Gemini model {model!r}; known: {known}") from None
+    completion_tokens = candidate_tokens + thought_tokens
+    usd = token_cost_usd(input_rate, output_rate, prompt_tokens, completion_tokens)
+    return {
+        "basis": "estimate",
+        "pricing": "paid_tier_list",
+        "model": model,
+        "input_usd_per_million": input_rate,
+        "output_usd_per_million": output_rate,
+        "prompt_tokens": prompt_tokens,
+        "candidate_tokens": candidate_tokens,
+        "thought_tokens": thought_tokens,
+        "completion_tokens": completion_tokens,
+        "free_tier_eligible": model in config.GEMINI_FREE_TIER_MODELS,
+        "estimated_usd": round(usd, 6),
+        "assumptions": list(GEMINI_COST_ASSUMPTIONS),
+    }
+
+
 @dataclass(frozen=True)
 class CostEntry:
     """One billable operation."""

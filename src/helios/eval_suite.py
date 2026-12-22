@@ -1,6 +1,6 @@
 """Evaluate an answering strategy on the synthetic smoke cases with Roboflow hosted inference.
 
-CLI: ``uv run helios-bench`` (``--strategy one_shot``, ``--case ID``, ``--out PATH``).
+CLI: ``uv run helios-bench`` (``--strategy one_shot|agent``, ``--case ID``, ``--out PATH``).
 """
 
 from __future__ import annotations
@@ -13,13 +13,16 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from helios import config
+from helios.agent import AgentController
 from helios.answers import normalise_answer
 from helios.bench import SmokeCase, summarize, write_json_atomic
 from helios.cost import (
+    GEMINI_COST_ASSUMPTIONS,
     ROBOFLOW_COST_ASSUMPTIONS,
     CostLedger,
     utc_now_iso,
 )
+from helios.gemini import GeminiClient, GeminiError
 from helios.roboflow import RoboflowClient, RoboflowError
 from helios.synthetic import CASES, frames_for
 from helios.tools import FrameTools
@@ -81,12 +84,17 @@ def run_case(
         raw_answer = strategy.answer(case, tools)
     except RoboflowError as exc:
         error = {"type": "RoboflowError", "status_code": exc.status_code, "message": exc.message}
+    except GeminiError as exc:
+        error = {"type": "GeminiError", "status_code": exc.status_code, "message": exc.message}
     except Exception as exc:
         error = {"type": type(exc).__name__, "message": str(exc)[:300]}
     wall_s = time.perf_counter() - started
     passed = error is None and case.validate(raw_answer)
     credits = sum(o.credits for o in tools.observations)
-    usd = sum(o.usd for o in tools.observations)
+    tools_usd = sum(o.usd for o in tools.observations)
+    get_trace = getattr(strategy, "last_trace", None)
+    controller = get_trace() if callable(get_trace) else None
+    controller_usd = float(controller["usd"]) if controller else 0.0
     return {
         "case_id": case.case_id,
         "category": case.category,
@@ -103,13 +111,16 @@ def run_case(
         "wall_s": round(wall_s, 4),
         "n_calls": len(tools.observations),
         "credits": round(credits, 8),
-        "usd": round(usd, 6),
+        "usd": round(tools_usd + controller_usd, 6),
+        "controller_usd": round(controller_usd, 6),
+        "controller": controller,
         "observations": [o.to_dict() for o in tools.observations],
     }
 
 
 def _summarize(doc_cases: Sequence[dict[str, Any]]) -> dict[str, Any]:
     observations = [o for case in doc_cases for o in case["observations"]]
+    controllers = [case["controller"] for case in doc_cases if case.get("controller")]
     by_category: dict[str, dict[str, Any]] = {}
     for category in CATEGORIES:
         group = [case for case in doc_cases if case["category"] == category]
@@ -123,7 +134,8 @@ def _summarize(doc_cases: Sequence[dict[str, Any]]) -> dict[str, Any]:
     n_cases = len(doc_cases)
     n_passed = sum(1 for case in doc_cases if case["passed"])
     credits = sum(o["credits"] for o in observations)
-    usd = sum(o["usd"] for o in observations)
+    roboflow_usd = sum(o["usd"] for o in observations)
+    controller_usd = sum(float(c["usd"]) for c in controllers)
     return {
         "n_cases": n_cases,
         "n_passed": n_passed,
@@ -137,10 +149,17 @@ def _summarize(doc_cases: Sequence[dict[str, Any]]) -> dict[str, Any]:
             "basis": "estimate",
             "provider_reported_timing": all(o["provider_reported_timing"] for o in observations),
             "credits": round(credits, 8),
-            "usd": round(usd, 6),
+            "usd": round(roboflow_usd + controller_usd, 6),
+            "usd_roboflow": round(roboflow_usd, 6),
+            "usd_controller": round(controller_usd, 6),
             "usd_per_credit": config.ROBOFLOW_CREDIT_USD,
             "free_tier_credits_per_month": config.ROBOFLOW_FREE_CREDITS_PER_MONTH,
+            "controller_calls": sum(int(c["n_calls"]) for c in controllers),
+            "controller_prompt_tokens": sum(int(c["prompt_tokens"]) for c in controllers),
+            "controller_completion_tokens": sum(int(c["completion_tokens"]) for c in controllers),
+            "controller_thought_tokens": sum(int(c["thought_tokens"]) for c in controllers),
             "assumptions": list(ROBOFLOW_COST_ASSUMPTIONS),
+            "controller_assumptions": list(GEMINI_COST_ASSUMPTIONS),
         },
     }
 
@@ -181,6 +200,8 @@ def run_suite(
                 "message": result["error"]["message"],
             }
             break
+    describe = getattr(strategy, "describe", None)
+    strategy_config = describe() if callable(describe) else {}
     return {
         "schema_version": SCHEMA_VERSION,
         "run_id": run_id,
@@ -191,6 +212,7 @@ def run_suite(
             "model_id": model_id or client.model_id,
             "max_new_tokens": max_new_tokens,
             "n_cases_requested": len(cases),
+            **strategy_config,
         },
         "started_utc": started_utc,
         "finished_utc": utc_now_iso(),
@@ -203,19 +225,27 @@ def run_suite(
 
 def format_report(doc: dict[str, Any]) -> str:
     summary = doc["summary"]
+    has_controller = any(case.get("controller") for case in doc["cases"])
+    steps_header = f" {'steps':>5}" if has_controller else ""
     lines = [
         f"Strategy: {doc['strategy']}   Model: {doc['config']['model_id']}   Run: {doc['run_id']}",
         "",
-        f"{'case':<24} {'category':<13} {'ok':<4} {'answer':<28} {'calls':>5} {'credits':>9} {'usd':>9} {'wall_s':>7}",
+        f"{'case':<24} {'category':<13} {'ok':<4} {'answer':<28} {'calls':>5}{steps_header} "
+        f"{'credits':>9} {'usd':>9} {'wall_s':>7}",
     ]
     for case in doc["cases"]:
         answer = case["raw_answer"].replace("\n", " ")
         if len(answer) > 26:
             answer = answer[:23] + "..."
         outcome = "yes" if case["passed"] else ("err" if case["error"] else "no")
+        steps_col = ""
+        if has_controller:
+            steps = case["controller"]["n_calls"] if case.get("controller") else 0
+            steps_col = f" {steps:>5}"
         lines.append(
             f"{case['case_id']:<24} {case['category']:<13} {outcome:<4} {answer:<28} "
-            f"{case['n_calls']:>5} {case['credits']:>9.4f} {case['usd']:>9.4f} {case['wall_s']:>7.2f}"
+            f"{case['n_calls']:>5}{steps_col} {case['credits']:>9.4f} {case['usd']:>9.4f} "
+            f"{case['wall_s']:>7.2f}"
         )
     accuracy = summary["accuracy"]
     lines.append("")
@@ -240,6 +270,16 @@ def format_report(doc: dict[str, Any]) -> str:
         f"Estimated cost: ${cost['usd']:.4f} ({cost['credits']:.4f} credits at ${cost['usd_per_credit']:.2f}/credit; "
         f"free tier includes {cost['free_tier_credits_per_month']:g} credits/month)"
     )
+    if has_controller:
+        controller_model = doc["config"].get("controller_model") or next(
+            (case["controller"]["model"] for case in doc["cases"] if case.get("controller")), "?"
+        )
+        lines.append(
+            f"Controller: {cost['controller_calls']} calls, {cost['controller_prompt_tokens']} in / "
+            f"{cost['controller_completion_tokens']} out tokens "
+            f"(incl. {cost['controller_thought_tokens']} thinking), "
+            f"est ${cost['usd_controller']:.4f} at paid-tier list ({controller_model}; free tier $0)"
+        )
     if doc["aborted"]:
         lines.append(f"ABORTED after {doc['aborted']['case_id']}: {doc['aborted']['message']}")
     return "\n".join(lines)
@@ -250,9 +290,26 @@ def main(argv: list[str] | None = None) -> None:
         prog="helios-bench",
         description="Run a Helios answering strategy over the synthetic cases with Roboflow inference.",
     )
-    parser.add_argument("--strategy", choices=["one_shot"], default="one_shot")
-    parser.add_argument("--model", default=None, help="hosted model id (default: config)")
+    parser.add_argument("--strategy", choices=["one_shot", "agent"], default="one_shot")
+    parser.add_argument("--model", default=None, help="hosted Roboflow model id (default: config)")
     parser.add_argument("--max-new-tokens", type=int, default=128)
+    parser.add_argument(
+        "--controller-model",
+        default=None,
+        help=f"Gemini controller model for --strategy agent (default: {config.GEMINI_MODEL})",
+    )
+    parser.add_argument(
+        "--max-steps",
+        type=int,
+        default=6,
+        help="agent controller replies per case, including the final answer (default: 6)",
+    )
+    parser.add_argument(
+        "--thinking-level",
+        choices=["minimal", "low", "medium", "high"],
+        default=None,
+        help=f"Gemini thinking level for --strategy agent (default: {config.GEMINI_THINKING_LEVEL})",
+    )
     parser.add_argument("--case", action="append", default=None, help="case id to run (repeatable)")
     parser.add_argument(
         "--out", default=None, help="result JSON path (default: results/<run_id>.json)"
@@ -268,21 +325,40 @@ def main(argv: list[str] | None = None) -> None:
         if unknown:
             parser.error(f"unknown case id(s): {', '.join(unknown)}; known: {', '.join(known)}")
         cases = tuple(known[case_id] for case_id in args.case)
-    strategy: Strategy = OneShotBaseline()
+    if args.max_steps < 1:
+        parser.error("--max-steps must be >= 1")
     ledger = None if args.no_ledger else CostLedger(args.ledger)
-    run_id = f"roboflow-{strategy.name}-{datetime.now(UTC).strftime('%Y%m%dT%H%M%SZ')}"
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
     try:
         with RoboflowClient(model_id=args.model) as client:
-            doc = run_suite(
-                strategy,
-                client,
-                cases=cases,
-                ledger=ledger,
-                model_id=args.model,
-                max_new_tokens=args.max_new_tokens,
-                stamp=run_id.rsplit("-", 1)[-1],
-            )
-    except RoboflowError as exc:
+            if args.strategy == "agent":
+                with GeminiClient(model=args.controller_model) as gemini:
+                    strategy: Strategy = AgentController(
+                        gemini,
+                        model=args.controller_model,
+                        max_steps=args.max_steps,
+                        thinking_level=args.thinking_level,
+                    )
+                    doc = run_suite(
+                        strategy,
+                        client,
+                        cases=cases,
+                        ledger=ledger,
+                        model_id=args.model,
+                        max_new_tokens=args.max_new_tokens,
+                        stamp=stamp,
+                    )
+            else:
+                doc = run_suite(
+                    OneShotBaseline(),
+                    client,
+                    cases=cases,
+                    ledger=ledger,
+                    model_id=args.model,
+                    max_new_tokens=args.max_new_tokens,
+                    stamp=stamp,
+                )
+    except (RoboflowError, GeminiError) as exc:
         raise SystemExit(f"error: {exc}") from None
     out = write_json_atomic(
         Path(args.out) if args.out else config.RESULTS_DIR / f"{doc['run_id']}.json", doc
