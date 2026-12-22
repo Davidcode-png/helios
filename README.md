@@ -162,7 +162,11 @@ the same way. Failed requests are not billed and are not logged to the ledger.
 - `helios-cost` sums imputed USD across Modal and Roboflow entries and prints
   `Roboflow credits (est.): X (free tier includes 10/month)`.
 - Third-party models in Workflows (OpenAI/Anthropic/Gemini/Grok and OpenRouter at $2 OpenRouter
-  usage per credit) are billed at token rates on roboflow.com/credits; they are not wired in yet.
+  usage per credit) are billed at token rates on roboflow.com/credits, but **the Roboflow-managed
+  key is paid-plan only**: on this free-tier workspace an `openrouter@v3` block and a
+  `google_gemini@v6` block using `rf_key:account` both returned HTTP 403 ("Roboflow-managed ...
+  API keys are only available to workspaces on a paid plan"; probed 2026-12-22). Third-party
+  models need your own provider key; the free-tier 10 credits cover Roboflow-hosted models only.
 
 ## Modal path (paused: payment method required)
 
