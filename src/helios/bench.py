@@ -7,6 +7,7 @@ import math
 import os
 import statistics
 import tempfile
+import time
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, fields, is_dataclass
 from pathlib import Path
@@ -100,6 +101,18 @@ def to_jsonable(value: Any) -> Any:
     raise TypeError(f"value of type {type(value).__name__} is not JSON-serializable")
 
 
+def _replace_with_retry(source: Path, target: Path, *, attempts: int = 8) -> None:
+    """``os.replace`` with short retries; on Windows a concurrent reader briefly locks ``target``."""
+    for attempt in range(attempts):
+        try:
+            os.replace(source, target)
+            return
+        except PermissionError:
+            if attempt == attempts - 1:
+                raise
+            time.sleep(0.01 * (attempt + 1))
+
+
 def write_json_atomic(path: Path | str, document: Any) -> Path:
     """Serialize ``document`` and move it into place atomically (temp file in the same directory)."""
     target = Path(path)
@@ -112,7 +125,7 @@ def write_json_atomic(path: Path | str, document: Any) -> Path:
             handle.write(text)
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(tmp_path, target)
+        _replace_with_retry(tmp_path, target)
     except BaseException:
         tmp_path.unlink(missing_ok=True)
         raise

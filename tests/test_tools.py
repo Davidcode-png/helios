@@ -165,3 +165,32 @@ def test_scan_asks_each_frame_and_adds_answer_format():
 
     tools.scan([0, 1], "Is the person holding it? Answer with only yes or no.")
     assert client.calls[-1]["prompt"] == "Is the person holding it? Answer with only yes or no."
+
+
+def test_frame_label_includes_timestamps_only_when_given():
+    client = FakeClient(["ok"])
+    timed = FrameTools(_frames(3), client, timestamps_s=[0.0, 2.5, 4.0])
+    assert timed.frame_label(1) == "Frame 1 (2.50s)"
+    assert timed.timestamps_s == (0.0, 2.5, 4.0)
+    plain = FrameTools(_frames(3), client)
+    assert plain.frame_label(1) == "Frame 1"
+    assert plain.timestamps_s is None
+
+
+def test_storyboard_with_timestamps_scales_labels_for_large_frames():
+    client = FakeClient(["ok"])
+    frames = [Image.new("RGB", (640, 360), (i * 10, 0, 0)) for i in range(6)]
+    tools = FrameTools(frames, client, timestamps_s=[0.5, 1.5, 2.5, 3.5, 4.5, 5.5])
+    tools.storyboard([0, 2, 5], "When?", cols=3)
+    sheet = client.calls[0]["image"]
+    bar = round(640 * 0.055)
+    assert sheet.size == (3 * 640 + 4 * 8, 360 + bar + 2 * 8)
+
+    small = FrameTools(_frames(3), client)
+    small.storyboard([0, 1, 2], "Which?")
+    assert client.calls[1]["image"].size == (3 * 448 + 4 * 8, 256 + 26 + 2 * 8)
+
+
+def test_timestamps_length_must_match_frames():
+    with pytest.raises(ValueError, match="timestamps_s"):
+        FrameTools(_frames(2), FakeClient(), timestamps_s=[0.0])

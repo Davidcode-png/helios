@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -117,7 +117,19 @@ def parse_action(text: str, *, n_frames: int, final_only: bool = False) -> Contr
     return ControllerAction(action=action, prompt=prompt, frame_indices=indices)
 
 
-def _system_prompt(*, final_only: bool, n_frames: int) -> str:
+def _format_timestamps(timestamps: Sequence[float]) -> str:
+    return ", ".join(f"{index}={value:.2f}s" for index, value in enumerate(timestamps))
+
+
+def _frame_list(indices: Sequence[int], timestamps: Sequence[float] | None) -> str:
+    if timestamps is None:
+        return ", ".join(str(index) for index in indices)
+    return ", ".join(f"{index} (t={timestamps[index]:.2f}s)" for index in indices)
+
+
+def _system_prompt(
+    *, final_only: bool, n_frames: int, timestamps: Sequence[float] | None = None
+) -> str:
     lines = [
         "You are Helios, controller of a video investigation agent. You answer a question by "
         "directing a vision-model tool one call at a time, reading each observation, then "
@@ -137,6 +149,11 @@ def _system_prompt(*, final_only: bool, n_frames: int) -> str:
     ]
     if n_frames:
         lines.append(f"- Frames are numbered 0 to {n_frames - 1}.")
+        if timestamps is not None:
+            lines.append(
+                "- The frames are sampled from a real video. Timestamps in seconds: "
+                f"{_format_timestamps(timestamps)}. Use them when the question asks about time."
+            )
     else:
         lines.append(
             "- There are no frames (text-only question): only ask_text or final are valid."
@@ -158,9 +175,16 @@ def _system_prompt(*, final_only: bool, n_frames: int) -> str:
     return "\n".join(lines)
 
 
-def _initial_prompt(question: str, n_frames: int, max_steps: int) -> str:
+def _initial_prompt(
+    question: str,
+    n_frames: int,
+    max_steps: int,
+    timestamps: Sequence[float] | None = None,
+) -> str:
     if n_frames:
         context = f"The video is available as {n_frames} frames numbered 0 to {n_frames - 1}."
+        if timestamps is not None:
+            context += f" Timestamps in seconds: {_format_timestamps(timestamps)}."
     else:
         context = "This is a text-only question; no video frames are available."
     return (
@@ -176,12 +200,15 @@ def _run_tool(action: ControllerAction, tools: FrameTools) -> str:
     if action.action == "look":
         index = action.frame_indices[0]
         obs = tools.look(index, action.prompt)
-        return f"Observation from look at frame {index}:\n{obs.answer}"
+        at = f"frame {index}"
+        if tools.timestamps_s is not None:
+            at += f" (t={tools.timestamps_s[index]:.2f}s)"
+        return f"Observation from look at {at}:\n{obs.answer}"
     if action.action == "storyboard":
-        frames = ", ".join(str(i) for i in action.frame_indices)
+        frames = _frame_list(action.frame_indices, tools.timestamps_s)
         obs = tools.storyboard(list(action.frame_indices), action.prompt)
         return f"Observation from storyboard of frames {frames}:\n{obs.answer}"
-    frames = ", ".join(str(i) for i in action.frame_indices)
+    frames = _frame_list(action.frame_indices, tools.timestamps_s)
     observations = tools.scan(list(action.frame_indices), action.prompt)
     lines = [f"Observation from scan of frames {frames} for predicate {action.prompt!r}:"]
     yes: list[int] = []
@@ -250,7 +277,13 @@ class AgentController:
         contents: list[dict[str, Any]] = [
             {
                 "role": "user",
-                "parts": [{"text": _initial_prompt(case.question, n_frames, self.max_steps)}],
+                "parts": [
+                    {
+                        "text": _initial_prompt(
+                            case.question, n_frames, self.max_steps, tools.timestamps_s
+                        )
+                    }
+                ],
             }
         ]
         steps: list[dict[str, Any]] = []
@@ -263,7 +296,9 @@ class AgentController:
                 final_only = step == self.max_steps
                 response = self.client.generate(
                     contents,
-                    system_instruction=_system_prompt(final_only=final_only, n_frames=n_frames),
+                    system_instruction=_system_prompt(
+                        final_only=final_only, n_frames=n_frames, timestamps=tools.timestamps_s
+                    ),
                     model=self.model,
                     temperature=0.0,
                     max_output_tokens=self.max_output_tokens,

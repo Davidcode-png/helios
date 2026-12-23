@@ -53,7 +53,7 @@ class OneShotBaseline:
     name = "one_shot"
 
     def answer(self, case: SmokeCase, tools: FrameTools) -> str:
-        count = len(case.frame_indices)
+        count = len(tools.frames)
         if count == 0:
             return tools.ask_text(case.question).answer
         if count == 1:
@@ -331,7 +331,9 @@ def format_report(doc: dict[str, Any]) -> str:
     ]
     if long_answers:
         lines.append("")
-        lines.append("Full answers (table rows are compacted; the result JSON always has the whole reply):")
+        lines.append(
+            "Full answers (table rows are compacted; the result JSON always has the whole reply):"
+        )
         for case_id, raw in long_answers:
             lines.append(f"  {case_id}: {raw.replace(chr(10), chr(10) + '  ')}")
     if doc["aborted"]:
@@ -374,7 +376,7 @@ def main(argv: list[str] | None = None) -> None:
         default=None,
         help=(
             "run a question against your own video file (mp4/mov/...): frames are sampled with "
-            "ffmpeg and fed to the strategy. Mutually exclusive with --case."
+            "PyAV (bundled FFmpeg libraries) and fed to the strategy. Mutually exclusive with --case."
         ),
     )
     parser.add_argument(
@@ -438,7 +440,9 @@ def main(argv: list[str] | None = None) -> None:
         if args.answer_type and not args.expected:
             parser.error("--answer-type requires --expected")
         if args.answer_type == "choice" and not args.options:
-            parser.error('--answer-type choice requires --options (comma-separated, e.g. "before,after")')
+            parser.error(
+                '--answer-type choice requires --options (comma-separated, e.g. "before,after")'
+            )
         if args.answer_type != "choice" and args.options:
             parser.error("--options only applies to --answer-type choice")
         if args.fps is not None and args.frames is not None:
@@ -456,7 +460,9 @@ def main(argv: list[str] | None = None) -> None:
             )
         except VideoError as exc:
             raise SystemExit(f"error: {exc}") from None
-        options = tuple(option.strip() for option in args.options.split(",")) if args.options else ()
+        options = (
+            tuple(option.strip() for option in args.options.split(",")) if args.options else ()
+        )
         if not frames:
             raise SystemExit(f"error: no frames extracted from {video_path}")
         sample_desc = (

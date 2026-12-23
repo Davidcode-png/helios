@@ -1,0 +1,41 @@
+[
+  {
+    "id": "beach",
+    "title": "Beach afternoon",
+    "description": "A person sits on the sand facing a calm sea under a cloudy sky.",
+    "filename": "beach-13s.mp4",
+    "poster": "beach.jpg",
+    "duration_s": 13.347,
+    "width": 640,
+    "height": 360,
+    "suggested_question": "Is the person sitting on the sand facing the water? Answer with only yes or no.",
+    "suggested_frames": 6,
+    "source": "filesamples.com public sample clip (sample_640x360.mp4)"
+  },
+  {
+    "id": "park",
+    "title": "Park and street",
+    "description": "A leafy city park with a bench, a path and traffic passing on the left.",
+    "filename": "park-6s.mp4",
+    "poster": "park.jpg",
+    "duration_s": 5.7,
+    "width": 640,
+    "height": 360,
+    "suggested_question": "Is there a bench in the foreground? Answer with only yes or no.",
+    "suggested_frames": 6,
+    "source": "samplelib.com public sample clip (sample-5s.mp4)"
+  },
+  {
+    "id": "pickup",
+    "title": "Pickup (synthetic, graded)",
+    "description": "Six synthetic poses: a person walks to a bag, lifts it and carries it away. Ground truth: first lifted in frame 4.",
+    "filename": "pickup-3s.mp4",
+    "poster": "pickup.jpg",
+    "duration_s": 3.0,
+    "width": 448,
+    "height": 256,
+    "suggested_question": "A person picks up a brown bag. In which frame number (0 to 5) is the bag first lifted off the floor? Answer with only the frame number.",
+    "suggested_frames": 6,
+    "source": "Helios synthetic pickup scene (src/helios/synthetic.py)"
+  }
+]

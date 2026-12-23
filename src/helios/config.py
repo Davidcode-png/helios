@@ -8,6 +8,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 RESULTS_DIR = ROOT / "results"
 DATA_DIR = ROOT / "data"
+ASSETS_DIR = ROOT / "assets"
+SAMPLES_DIR = ASSETS_DIR / "samples"
 ENV_FILE = ROOT / ".env"
 
 BUDGET_USD = float(os.environ.get("HELIOS_BUDGET_USD", "13.0"))

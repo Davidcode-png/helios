@@ -74,6 +74,7 @@ class FrameTools:
         run_id: str = "",
         model_id: str | None = None,
         max_new_tokens: int = config.VLM_MAX_NEW_TOKENS,
+        timestamps_s: Sequence[float] | None = None,
     ):
         self.frames = list(frames)
         self.client = client
@@ -81,7 +82,18 @@ class FrameTools:
         self.run_id = run_id
         self.model_id = model_id
         self.max_new_tokens = max_new_tokens
+        if timestamps_s is not None and len(timestamps_s) != len(self.frames):
+            raise ValueError("timestamps_s must match frames in length")
+        self.timestamps_s: tuple[float, ...] | None = (
+            None if timestamps_s is None else tuple(float(t) for t in timestamps_s)
+        )
         self.observations: list[Observation] = []
+
+    def frame_label(self, index: int) -> str:
+        """Human label for a frame, including its source timestamp when known."""
+        if self.timestamps_s is None:
+            return f"Frame {index}"
+        return f"Frame {index} ({self.timestamps_s[index]:.2f}s)"
 
     @property
     def credits(self) -> float:
@@ -159,8 +171,20 @@ class FrameTools:
         """Show several frames at once as one labelled contact sheet (the endpoint takes one image)."""
         indices = list(frame_indices)
         if labels is None:
-            labels = [f"Frame {index}" for index in indices]
-        sheet = contact_sheet([self.frames[i] for i in indices], labels, cols=cols)
+            labels = [self.frame_label(index) for index in indices]
+        width = self.frames[indices[0]].size[0]
+        if width <= 448:
+            sheet = contact_sheet([self.frames[i] for i in indices], labels, cols=cols)
+        else:
+            # Larger video frames need larger label bars to stay legible after model downscaling.
+            bar = round(width * 0.055)
+            sheet = contact_sheet(
+                [self.frames[i] for i in indices],
+                labels,
+                cols=cols,
+                label_height=bar,
+                label_font_size=round(width * 0.04),
+            )
         return self._call("storyboard", sheet, prompt, indices)
 
     def scan(self, frame_indices: Sequence[int], predicate: str) -> list[Observation]:

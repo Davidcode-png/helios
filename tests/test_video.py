@@ -1,16 +1,15 @@
 """Tests for real-video frame extraction (``helios.video``) and --video CLI wiring.
 
-The extraction tests need an ``ffmpeg`` binary on PATH and are skipped when it is missing; the
-CLI/freeform tests use fakes and run everywhere.
+The extraction tests encode tiny clips with PyAV (bundled FFmpeg libraries), so they need no
+external ``ffmpeg`` binary; the CLI/freeform tests use fakes.
 """
 
 from __future__ import annotations
 
 import json
-import shutil
-import subprocess
 from pathlib import Path
 
+import av
 import httpx
 import pytest
 from PIL import Image
@@ -20,29 +19,23 @@ from helios.bench import SmokeCase
 from helios.roboflow import RoboflowClient
 from helios.video import VideoError, extract_frames, probe_video
 
-_HAS_FFMPEG = shutil.which("ffmpeg") is not None
-_requires_ffmpeg = pytest.mark.skipif(not _HAS_FFMPEG, reason="ffmpeg not installed on PATH")
 
-
-def _make_test_video(path: Path) -> Path:
-    """Render a tiny deterministic 1 s mp4 (testsrc, 10 fps) with ffmpeg."""
-    subprocess.run(
-        [
-            "ffmpeg",
-            "-v", "error", "-y",
-            "-f", "lavfi",
-            "-i", "testsrc=duration=1:size=160x90:rate=10",
-            str(path),
-        ],
-        check=True,
-        capture_output=True,
-        text=True,
-    )
+def _make_test_video(path: Path, *, seconds: float = 1.0, fps: int = 10) -> Path:
+    """Encode a tiny deterministic mpeg4 clip with PyAV (one distinct colour per frame)."""
+    with av.open(str(path), mode="w") as container:
+        stream = container.add_stream("mpeg4", rate=fps)
+        stream.width, stream.height = 160, 90
+        stream.pix_fmt = "yuv420p"
+        for index in range(round(seconds * fps)):
+            image = Image.new("RGB", (160, 90), ((index * 23) % 256, 40, 160))
+            for packet in stream.encode(av.VideoFrame.from_image(image)):
+                container.mux(packet)
+        for packet in stream.encode():
+            container.mux(packet)
     assert path.is_file()
     return path
 
 
-@_requires_ffmpeg
 def test_extract_frames_samples_at_requested_fps_and_records_metadata(tmp_path):
     video = _make_test_video(tmp_path / "clip.mp4")
     frames, meta = extract_frames(video, fps=5)
@@ -57,7 +50,6 @@ def test_extract_frames_samples_at_requested_fps_and_records_metadata(tmp_path):
     assert meta["duration_s"] == pytest.approx(1.0, abs=0.05)
 
 
-@_requires_ffmpeg
 def test_extract_frames_caps_with_max_frames(tmp_path):
     video = _make_test_video(tmp_path / "clip.mp4")
     frames, meta = extract_frames(video, fps=5, max_frames=2)
@@ -65,7 +57,6 @@ def test_extract_frames_caps_with_max_frames(tmp_path):
     assert meta["n_frames"] == 2
 
 
-@_requires_ffmpeg
 def test_extract_frames_uniform_sample_across_timeline(tmp_path):
     video = _make_test_video(tmp_path / "clip.mp4")
     frames, meta = extract_frames(video, n_frames=6)
@@ -76,7 +67,6 @@ def test_extract_frames_uniform_sample_across_timeline(tmp_path):
     assert len({frame.tobytes() for frame in frames}) > 1  # genuinely spread over the clip
 
 
-@_requires_ffmpeg
 def test_extract_frames_defaults_to_uniform_sample(tmp_path):
     video = _make_test_video(tmp_path / "clip.mp4")
     frames, meta = extract_frames(video)
@@ -86,20 +76,17 @@ def test_extract_frames_defaults_to_uniform_sample(tmp_path):
     assert "sample_fps" not in meta
 
 
-@_requires_ffmpeg
 def test_extract_frames_rejects_conflicting_modes(tmp_path):
     video = _make_test_video(tmp_path / "clip.mp4")
     with pytest.raises(ValueError, match="not both"):
         extract_frames(video, fps=5, n_frames=8)
 
 
-@_requires_ffmpeg
 def test_extract_frames_raises_on_missing_file(tmp_path):
     with pytest.raises(VideoError, match="video file not found"):
         extract_frames(tmp_path / "does-not-exist.mp4")
 
 
-@_requires_ffmpeg
 def test_extract_frames_rejects_bad_parameters(tmp_path):
     video = _make_test_video(tmp_path / "clip.mp4")
     with pytest.raises(ValueError, match="fps"):
@@ -110,7 +97,6 @@ def test_extract_frames_rejects_bad_parameters(tmp_path):
         extract_frames(video, max_frames=0)
 
 
-@_requires_ffmpeg
 def test_probe_video_returns_expected_fields(tmp_path):
     video = _make_test_video(tmp_path / "clip.mp4")
     meta = probe_video(video)
@@ -118,6 +104,72 @@ def test_probe_video_returns_expected_fields(tmp_path):
     assert meta["height"] == 90
     assert meta["source_fps"] == pytest.approx(10.0)
     assert meta["duration_s"] == pytest.approx(1.0, abs=0.05)
+    assert meta["codec"] == "mpeg4"
+    assert meta["video_name"] == "clip.mp4"
+    assert meta["frame_count"] == 10
+
+
+def test_probe_video_returns_empty_dict_for_missing_or_garbage(tmp_path):
+    assert probe_video(tmp_path / "missing.mp4") == {}
+    garbage = tmp_path / "garbage.mp4"
+    garbage.write_bytes(b"not a video at all")
+    assert probe_video(garbage) == {}
+
+
+def test_extract_frames_records_real_timestamps(tmp_path):
+    video = _make_test_video(tmp_path / "clip.mp4")
+    frames, meta = extract_frames(video, n_frames=5)
+    timestamps = meta["timestamps_s"]
+    assert len(frames) == len(timestamps) == 5
+    assert timestamps == sorted(timestamps)
+    # Uniform midpoints of a 1 s clip are 0.1, 0.3, 0.5, 0.7, 0.9; nearest 10 fps frames match.
+    assert timestamps == pytest.approx([0.1, 0.3, 0.5, 0.7, 0.9], abs=0.06)
+    assert meta["targets_s"] == pytest.approx([0.1, 0.3, 0.5, 0.7, 0.9], abs=1e-3)
+    assert meta["start_s"] == 0.0
+    assert meta["end_s"] == pytest.approx(1.0, abs=0.05)
+    assert meta["window_s"] == pytest.approx(meta["end_s"], abs=1e-6)
+
+
+def test_extract_frames_window_limits_sampling(tmp_path):
+    video = _make_test_video(tmp_path / "clip2s.mp4", seconds=2.0, fps=10)
+    frames, meta = extract_frames(video, n_frames=4, start_s=0.5, end_s=1.5)
+    assert len(frames) == 4
+    assert meta["start_s"] == 0.5
+    assert meta["end_s"] == 1.5
+    assert meta["window_s"] == 1.0
+    assert meta["targets_s"] == pytest.approx([0.625, 0.875, 1.125, 1.375])
+    assert all(0.5 <= t <= 1.5 for t in meta["timestamps_s"])
+    with pytest.raises(VideoError, match="past the end"):
+        extract_frames(video, n_frames=2, start_s=5.0)
+    with pytest.raises(ValueError, match="start_s"):
+        extract_frames(video, n_frames=2, start_s=-1.0)
+
+
+def test_extract_frames_max_side_downscales_frames(tmp_path):
+    video = _make_test_video(tmp_path / "clip.mp4")
+    frames, meta = extract_frames(video, n_frames=2, max_side=64)
+    assert [frame.size for frame in frames] == [(64, 36)] * 2
+    assert meta["frame_width"] == 64 and meta["frame_height"] == 36
+    assert meta["width"] == 160 and meta["height"] == 90
+    assert meta["max_side"] == 64
+
+
+def test_extract_frames_dedupe_collapses_repeated_picks(tmp_path):
+    video = _make_test_video(tmp_path / "clip.mp4")
+    deduped, meta = extract_frames(video, n_frames=20)
+    assert len(deduped) == len(meta["timestamps_s"]) <= 10
+    assert len(set(meta["timestamps_s"])) == len(meta["timestamps_s"])
+
+    repeated, raw_meta = extract_frames(video, n_frames=20, dedupe=False)
+    assert len(repeated) == 20
+    assert len(raw_meta["timestamps_s"]) == 20
+
+
+def test_extract_frames_rejects_garbage_video(tmp_path):
+    garbage = tmp_path / "garbage.mp4"
+    garbage.write_bytes(b"not a video at all")
+    with pytest.raises(VideoError):
+        extract_frames(garbage, n_frames=2)
 
 
 class AnswerOnly:
@@ -207,9 +259,7 @@ def test_ungraded_cases_do_not_dilute_graded_accuracy():
     assert summary["n_cases"] == 3
     assert summary["n_passed"] == 1
     assert summary["accuracy"] == 0.5
-    assert summary["by_category"] == {
-        "multi_image": {"n_cases": 2, "n_passed": 1, "accuracy": 0.5}
-    }
+    assert summary["by_category"] == {"multi_image": {"n_cases": 2, "n_passed": 1, "accuracy": 0.5}}
 
 
 def test_cli_modes_validate_video_flags(monkeypatch, tmp_path):

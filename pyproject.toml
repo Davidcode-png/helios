@@ -9,6 +9,10 @@ dependencies = [
     "httpx>=0.27",
     "pydantic>=2.7",
     "pillow>=10.3",
+    "av>=14",
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.30",
+    "python-multipart>=0.0.9",
 ]
 
 [dependency-groups]
@@ -20,6 +24,7 @@ dev = [
 [project.scripts]
 helios-cost = "helios.cost:main"
 helios-bench = "helios.eval_suite:main"
+helios-web = "helios.web.app:main"
 
 [build-system]
 requires = ["hatchling"]

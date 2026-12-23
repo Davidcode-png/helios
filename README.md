@@ -9,8 +9,10 @@ Iterative Temporal Investigation.*
 
 Status: **first vertical slice** — cost ledger, a working **Roboflow hosted-inference path** with
 the one-shot baseline, a working **agent loop** driven by a Google AI Studio **Gemini controller**,
-both evaluated on the synthetic smoke cases, and a hardened **Modal GPU smoke test** that is
-currently paused because the Modal account has no accepted payment method.
+both evaluated on the synthetic smoke cases, a **FastAPI backend** for video investigations
+(uploads, bundled samples, polling, frames/video serving, cost ledger), and a hardened **Modal GPU
+smoke test** that is currently paused because the Modal account has no accepted payment method.
+The React/Vercel frontend is the next phase.
 
 ## Constraints this repo is designed around
 
@@ -44,6 +46,7 @@ uv run helios-bench --help                           # --model, --controller-mod
 uv run helios-bench --video path/to/clip.mp4 --question "How many red circles are in the last frame?"    # your own video (baseline)
 uv run helios-bench --strategy agent --video path/to/clip.mp4 --question "..."                            # agent loop, your video
 uv run helios-cost                                   # spend so far vs. budget
+uv run helios-web --port 8000                        # FastAPI backend; docs at http://127.0.0.1:8000/docs
 ```
 
 `.env` is read on first use and never overrides variables already set in the environment. Each API
@@ -125,18 +128,22 @@ uv run helios-bench --video data/clip.mp4 --question "Does the person pick up th
     walking away with it?" --expected before --answer-type choice --options before,after
 ```
 
-`helios.video.extract_frames` decodes the video with **ffmpeg** (installed here via WSL; on Windows
-install it from https://ffmpeg.org or run `uv pip install imageio-ffmpeg` for a bundled binary) and
-samples a **bounded set of frames** — the video is never fully ingested. By default it takes 12
-frames spread evenly across the whole timeline (`--frames N` sets the count, e.g. `--frames 16`).
-For per-second density on short clips, `--fps 2` samples every 0.5 s instead (`--fps` and
-`--frames` are mutually exclusive); `--max-frames` hard-caps the result in either mode. The sampled
-frames are sent to Roboflow just like the synthetic ones — one `look` per frame, or a labelled
-`storyboard` contact sheet when several are shown at once — so the hosted endpoint still only ever
-sees one image per call. Every call is a normal `vlm_call` in the ledger; the per-case result gains
-a `source` object (`kind: "video"`, `video_path`, `sampling` (`"uniform"` or `"per_second"`),
-`n_frames`, `sample_fps`/`n_frames_target` as appropriate, resolution, `duration_s`, native
-`source_fps`).
+`helios.video.extract_frames` decodes the video with **PyAV** (bundled FFmpeg libraries installed
+by `uv sync`; no system `ffmpeg` binary or subprocess needed, which also keeps Render deploys
+self-contained) and samples a **bounded set of frames** — the video is never fully ingested. By
+default it takes 12 frames spread evenly across the whole timeline (`--frames N` sets the count,
+e.g. `--frames 16`). For per-second density on short clips, `--fps 2` samples every 0.5 s instead
+(`--fps` and `--frames` are mutually exclusive); `--max-frames` hard-caps the result in either
+mode. Each sampled frame keeps the real presentation timestamp it was decoded from
+(`timestamps_s` in the metadata); the web pipeline uses them for frame labels and timestamp-aware
+agent prompts. The extractor also supports a sub-window (`start_s`/`end_s`), downscaling
+(`max_side`) and collapsing repeated picks on short clips (`dedupe=True`). The sampled frames are
+sent to Roboflow just like the synthetic ones — one `look` per frame, or a labelled `storyboard`
+contact sheet when several are shown at once — so the hosted endpoint still only ever sees one
+image per call. Every call is a normal `vlm_call` in the ledger; the per-case result gains a
+`source` object (`kind: "video"`, `video_path`, `sampling` (`"uniform"` or `"per_second"`),
+`n_frames`, `sample_fps`/`n_frames_target` as appropriate, `timestamps_s`, `targets_s`,
+`start_s`/`end_s`/`window_s`, resolution, `duration_s`, native `source_fps`).
 
 Grading is optional: all sampled frames make up a single `multi_image` case, and if you pass
 `--expected` with `--answer-type`/`--options` the answer is checked like the synthetic cases.
@@ -291,6 +298,151 @@ claimed frame 4 was still on the floor; the controller repeated the claim. Earli
 already showed the 2B storyboard's "first lifted" answer flipping between Frame 3 and Frame 4
 with prompt and layout. n = 7, one run: this is not evidence that the agent beats one-shot.
 
+## Web API (FastAPI)
+
+The backend in `src/helios/web/` exposes Helios over HTTP so the React frontend (next phase) can
+upload a clip or run a bundled sample, ask a question, and poll the evidence. Run it locally with:
+
+```bash
+uv run helios-web --port 8000          # http://127.0.0.1:8000; interactive docs at /docs
+```
+
+`helios.web.app.create_app(settings: WebSettings | None = None)` is the app factory; importing
+`helios.web.app` also exposes module-level `app = create_app()` for uvicorn/Gunicorn. Routes stay
+thin wrappers around `InvestigationService` (`service.py`), which stores each run with
+`InvestigationStore` (`store.py`) and uses Pydantic request/response models (`models.py`).
+
+### Endpoints
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `GET` | `/` | service name, version, docs and health links |
+| `GET` | `/api/health` | liveness/readiness: `live_ready`, key booleans (never values), ledger budget summary, server limits |
+| `GET` | `/api/samples` | bundled sample clips with `poster_url`, `video_url`, `suggested_question`, `suggested_frames` |
+| `GET` | `/api/samples/{sample_id}/poster` | sample poster JPEG |
+| `GET` | `/api/samples/{sample_id}/video` | sample video (supports HTTP Range for `<video>`) |
+| `POST` | `/api/investigations` | multipart upload (`video`, `question`, `strategy`, `frames`, `start_s`, `end_s`, `max_steps`, `thinking_level`) → `202` |
+| `POST` | `/api/investigations/samples` | JSON body (see below) → `202` |
+| `GET` | `/api/investigations?limit=20` | newest-first run summaries (`limit` 1–100) |
+| `GET` | `/api/investigations/{run_id}` | full run detail: status/stage, config, video info, frame refs, answer, observations, controller trace, cost |
+| `GET` | `/api/investigations/{run_id}/frames/{index}` | sampled frame JPEG |
+| `GET` | `/api/investigations/{run_id}/video` | stored source video (Range supported) |
+
+`POST /api/investigations/samples` accepts:
+
+```json
+{"sample_id": "pickup", "strategy": "agent", "frames": 6, "max_steps": 5, "thinking_level": "minimal"}
+```
+
+All fields except `sample_id` are optional. Defaults: `strategy="agent"`, `max_steps=6`,
+`question` falls back to the sample's `suggested_question`, `frames` falls back to the sample's
+`suggested_frames`. Unknown fields are rejected (`422`). Upload defaults: `strategy="agent"`,
+`frames=8`, `max_steps=6`, window = whole video. `strategy` is `agent` (Gemini controller over
+Roboflow tools) or `one_shot` (single storyboard/look/ask_text call).
+
+Both creation routes validate the request, store the video, and queue a daemon worker thread,
+returning as soon as the job is queued:
+
+```json
+{"id": "web-one_shot-20261223T075209Z-cc9e01", "run_id": "web-one_shot-20261223T075209Z-cc9e01", "status": "queued", "status_url": "/api/investigations/web-one_shot-20261223T075209Z-cc9e01"}
+```
+
+Clients poll `GET /api/investigations/{id}`. `status` is one of `queued`, `running`, `done`,
+`failed`; `stage` is one of `queued`, `sampling`, `investigating`, `done`, `failed`. As soon as
+frames are extracted, `sampling` and `frames` appear in the detail even while the strategy is still
+running, so a timeline can render immediately. `frames` entries carry `index`, `timestamp_s`,
+`label` (e.g. `"Frame 2 · 00:02.4"`) and `image_url`. Once finished, the detail carries `answer`,
+`raw_answer`, `error` (`{type, status_code, message}` or `null`), `observations` (each tool call with
+prompt, answer, model, timings, credits and USD), `controller` (the full Gemini step trace for
+`agent`), `cost` (estimate basis, provider-reported timing flag, Roboflow and controller USD,
+token usage), `n_calls`, `usd`, `credits`, `wall_s`, `video_url` and `config` (effective settings).
+Failed runs keep sampled frames and any observations gathered before the failure.
+
+Errors use `{"detail": "..."}` for service errors (FastAPI validation errors keep FastAPI's detail
+list):
+
+| Status | When |
+| --- | --- |
+| `404` | unknown sample id, unknown/malformed run id, missing frame or video |
+| `413` | upload exceeds `max_upload_mb` |
+| `415` | extension not in the video allowlist (`.mp4 .m4v .mov .webm .mkv .avi .mpeg .mpg .ts .flv .wmv .3gp`) |
+| `422` | invalid form/JSON fields, empty question or file, unreadable video, longer than `max_video_seconds`, bad window |
+| `429` | per-client hourly run limit reached (`Retry-After: 60`) |
+| `503` | all worker slots busy (`Retry-After: 5`), provider keys missing, or sample media missing on disk |
+
+### Bundled samples
+
+`assets/samples/index.json` lists the demo clips served by `/api/samples`:
+
+| id | clip | resolution | suggested question |
+| --- | --- | --- | --- |
+| `beach` | `beach-13s.mp4` (13.3 s, filesamples.com public sample) | 640×360 | "Is the person sitting on the sand facing the water?" (yes/no) |
+| `park` | `park-6s.mp4` (5.7 s, samplelib.com public sample) | 640×360 | "Is there a bench in the foreground?" (yes/no) |
+| `pickup` | `pickup-3s.mp4` (3.0 s, synthetic 2 fps, graded) | 448×256 | frame number where the bag is first lifted (ground truth `4`) |
+
+### Run storage and guards
+
+Each run owns `<data_dir>/runs/web-<strategy>-<UTC>-<6hex>/` with `meta.json` (request options,
+video probe), `status.json` (live status/stage), `result.json` (answer, observations, trace, cost),
+`source.<ext>` and `frames/frame_NN.jpg`. JSON writes are atomic (temp file + replace, with short
+retries on Windows when a polling reader briefly locks the target). Provider keys are only read
+from the environment (`.env` locally): health exposes booleans only, and keys are never written to
+run files. Absolute server paths (e.g. `video_path`) are stripped from API responses.
+
+Default limits (all configurable through environment variables): upload ≤ 40 MB, video ≤ 90 s,
+1–16 sampled frames, question ≤ 500 chars, `max_steps` 1–10, 20 runs/hour per client, 2 concurrent
+workers. The client key is the first hop of `X-Forwarded-For` when present (Render's proxy sets
+it), else the socket host. The rate limiter and semaphore are in-memory, so they apply per
+process; runs still marked `queued`/`running` after 900 s are reported as `failed`
+(`Interrupted`), and a `done` run without `result.json` is reported as failed (`MissingResult`).
+Keys are checked before a worker slot is reserved: missing `ROBOFLOW_API_KEY` (always) or
+`GEMINI_API_KEY` (for `agent`) returns `503` naming the missing variables.
+
+| Environment variable | Default | Meaning |
+| --- | --- | --- |
+| `ROBOFLOW_API_KEY` | — | Roboflow Serverless key (required for live runs) |
+| `GEMINI_API_KEY` | — | Google AI Studio key (required for `strategy=agent`) |
+| `HELIOS_CORS_ORIGINS` | `*` | comma-separated allowed browser origins |
+| `HELIOS_WEB_DATA_DIR` | `data/web` | run storage directory |
+| `HELIOS_SAMPLES_DIR` | `assets/samples` | sample manifest and media directory |
+| `HELIOS_LEDGER` | `results/cost_ledger.jsonl` | shared cost ledger |
+| `HELIOS_WEB_MAX_UPLOAD_MB` | `40` | upload size cap |
+| `HELIOS_WEB_MAX_VIDEO_SECONDS` | `90` | video duration cap |
+| `HELIOS_WEB_MAX_FRAMES` | `16` | sampled frames cap |
+| `HELIOS_WEB_MAX_QUESTION_CHARS` | `500` | question length cap |
+| `HELIOS_WEB_MAX_STEPS` | `10` | agent step cap |
+| `HELIOS_WEB_RUNS_PER_HOUR` | `20` | per-client hourly run limit |
+| `HELIOS_WEB_MAX_CONCURRENT` | `2` | concurrent investigation workers |
+| `HELIOS_WEB_STALE_AFTER_S` | `900` | age after which a stuck run is reported interrupted |
+| `HELIOS_ROBOFLOW_MODEL` | `qwen3vl-2b-instruct` | hosted VLM override |
+| `HELIOS_GEMINI_MODEL` | `gemini-3.5-flash-lite` | controller model override |
+
+### Deploying on Render (backend)
+
+`render.yaml` defines the Render Blueprint: a Python web service with build command
+`pip install uv && uv sync --frozen --no-dev`, start command
+`uv run --no-dev helios-web --host 0.0.0.0 --port $PORT`, health check `/api/health`, Python
+3.11.3, and `ROBOFLOW_API_KEY`, `GEMINI_API_KEY`, `HELIOS_CORS_ORIGINS` marked `sync: false` (set
+them in the Render dashboard). PyAV ships its own FFmpeg libraries, so no system packages or
+Dockerfile are needed. On the free plan the filesystem is ephemeral: run history and the ledger
+reset on redeploy or instance restart, and each instance keeps its own in-memory rate limits. The
+Vercel frontend (later phase) should point at the Render URL and set `HELIOS_CORS_ORIGINS` to the
+Vercel origin(s) instead of `*`.
+
+Live smoke test (real keys, 2026-12-23, via `helios-web` on localhost):
+
+- `pickup` with `strategy=one_shot`: answer **"Frame 4"** (ground truth 4) from one `storyboard`
+  call on 6 frames (timestamps 0.0–2.5 s), 2.598 s provider execution → 0.0052 credits ≈ $0.0208
+  imputed, 4.4 s wall. Frame JPEGs, Range request on the video, and newest-first history verified.
+- `park` with `strategy=agent` (`thinking_level=minimal`, `max_steps=5`): controller chose
+  `look` on frame 2, observed "yes, there is a bench…", then answered **"yes"**; 2 Gemini calls
+  (1,109 prompt / 58 completion tokens, $0.000477 list value) + 1 VLM call ($0.003007 imputed) =
+  $0.003484 imputed, 14.3 s wall. Controller trace, timestamps and configuration were persisted in
+  `result.json`.
+- Ledger after both runs: 51 entries, $0.0761 imputed spent, $12.9239 of the $13 budget remaining,
+  Roboflow free-tier usage 0.0181 / 10 credits (all on free tiers; USD is list-price replacement
+  value).
+
 ## Modal path (paused: payment method required)
 
 `modal_app/` holds the self-hosted alternative: `cyankiwi/Qwen3-VL-8B-Instruct-AWQ-4bit` at
@@ -382,6 +534,8 @@ H100 0.001192.
 ```
 Helios/
 ├── pyproject.toml / uv.lock / .python-version
+├── render.yaml            # Render Blueprint for the FastAPI backend
+├── assets/samples/        # bundled demo clips, posters and index.json (served by /api/samples)
 ├── src/helios/
 │   ├── config.py          # paths, budget, Modal GPU prices, Roboflow prices, .env loader
 │   ├── cost.py            # CostLedger (JSONL), GPU job + Roboflow VLM cost estimates, helios-cost
@@ -393,16 +547,22 @@ Helios/
 │   ├── agent.py           # AgentController: JSON action loop over FrameTools, trace, stopping rule
 │   ├── tools.py           # FrameTools: ask_text / look / storyboard / scan + Observation
 │   ├── synthetic.py       # deterministic synthetic frames, smoke cases
-│   ├── video.py           # --video mode: ffmpeg frame extraction + ffprobe metadata
+│   ├── video.py           # PyAV probing + timestamped frame extraction (window/max_side/dedupe)
 │   ├── eval_suite.py      # Strategy protocol, OneShotBaseline, suite runner, helios-bench CLI
-│   # next: dataset loaders, frame sampling, data/ videos, verification, budget-aware stopping, metrics
+│   ├── investigate.py     # run_investigation(): answer + observations + trace + cost document
+│   └── web/               # FastAPI backend (helios-web)
+│       ├── app.py         # create_app(), routes, CORS, error mapping, CLI main()
+│       ├── service.py     # uploads, samples, worker jobs, limits, read models, health
+│       ├── store.py       # run directory layout + atomic JSON/frame storage
+│       └── models.py      # Pydantic request/response models
+│   # next: React/Vercel frontend, dataset loaders, verification, budget-aware stopping, metrics
 ├── modal_app/
 │   ├── common.py          # pinned VLM, GPU, volumes, vllm_image
 │   ├── smoke.py           # GPU smoke test and microbenchmark (modal run)
 │   └── vllm_server.py     # OpenAI-compatible vLLM endpoint (modal deploy)
-├── tests/                 # pytest suite (no network, no GPU needed)
+├── tests/                 # pytest suite (no network, no GPU needed; incl. test_web.py, test_investigate.py)
 ├── results/               # cost_ledger.jsonl + run artifacts (git-ignored)
-├── data/                  # datasets, videos, frames, indexes (git-ignored)
+├── data/                  # datasets, videos, frames, web runs (git-ignored)
 └── configs/
 ```
 

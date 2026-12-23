@@ -1,0 +1,22 @@
+services:
+  - type: web
+    name: helios-api
+    runtime: python
+    plan: free
+    buildCommand: pip install uv && uv sync --frozen --no-dev
+    startCommand: uv run --no-dev helios-web --host 0.0.0.0 --port $PORT
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.11.3"
+      - key: ROBOFLOW_API_KEY
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: HELIOS_CORS_ORIGINS
+        sync: false
+      - key: HELIOS_WEB_RUNS_PER_HOUR
+        value: "20"
+      - key: HELIOS_WEB_MAX_CONCURRENT
+        value: "2"
