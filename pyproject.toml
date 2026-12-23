@@ -36,7 +36,7 @@ packages = ["src/helios"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["backend", "."]
+pythonpath = ["."]
 addopts = "-q"
 
 [tool.ruff]

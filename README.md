@@ -300,22 +300,22 @@ with prompt and layout. n = 7, one run: this is not evidence that the agent beat
 
 ## Web API (FastAPI)
 
-The FastAPI backend lives in `backend/src/` in the same layout as SabiCheck (`main.py`, `cli/`,
-`core/`, `domain/api/`, `domain/models/`, `domain/schemas/`, `domain/services/`) and exposes
-Helios over HTTP so the React frontend (next phase) can upload a clip or run a bundled sample,
-ask a question, and poll the evidence. Run it locally with:
+The FastAPI backend lives in `src/core/` and `src/domain/` in the same layout as SabiCheck
+(`main.py`, `cli/`, `core/`, `domain/api/`, `domain/models/`, `domain/schemas/`,
+`domain/services/`) and exposes Helios over HTTP so the React frontend (next phase) can upload a
+clip or run a bundled sample, ask a question, and poll the evidence. Run it locally with:
 
 ```bash
 uv run helios-web --port 8000          # http://127.0.0.1:8000; interactive docs at /docs
 ```
 
 `src/main.py` defines `create_app()` and exposes module-level `app = create_app()` for
-uvicorn/Gunicorn; every API route is mounted under `/api/v1`. Routes in `domain/api/` stay thin
-wrappers around services in `domain/services/`; settings are a cached Pydantic `BaseSettings`
-singleton (`core/settings.py`, `core/config.py`) reading environment variables and the repo-root
-`.env`; run files live behind `core/storage.py`. The `helios-web` console script
-(`src/helios/web_cli.py`) adds `backend/` to `sys.path` and delegates to
-`backend/src/cli/server.py`.
+uvicorn/Gunicorn; every API route is mounted under `/api/v1`. Routes in `src/domain/api/` stay
+thin wrappers around services in `src/domain/services/`; settings are a cached Pydantic
+`BaseSettings` singleton (`src/core/settings.py`, `src/core/config.py`) reading environment
+variables and the repo-root `.env`; run files live behind `src/core/storage.py`. The `helios-web`
+console script (`src/helios/web_cli.py`) adds the repo root to `sys.path` and delegates to
+`src/cli/server.py`.
 
 ### Endpoints
 
@@ -545,22 +545,22 @@ Helios/
 ├── pyproject.toml / uv.lock / .python-version
 ├── render.yaml            # Render Blueprint for the FastAPI backend
 ├── assets/samples/        # bundled demo clips, posters and index.json (served by /api/v1/samples)
-├── src/helios/
-│   ├── config.py          # paths, budget, Modal GPU prices, Roboflow prices, .env loader
-│   ├── cost.py            # CostLedger (JSONL), GPU job + Roboflow VLM cost estimates, helios-cost
-│   ├── answers.py         # answer normalisation, parse_yes_no, integer / yes-no / choice validators
-│   ├── bench.py           # latency statistics, SmokeCase, atomic JSON writer
-│   ├── media.py           # PNG base64 encoding, blank image, labelled contact sheets
-│   ├── roboflow.py        # Roboflow Serverless /infer/lmm client (auth, retries, timings)
-│   ├── gemini.py          # Google AI Studio generateContent client (controller LLM)
-│   ├── agent.py           # AgentController: JSON action loop over FrameTools, trace, stopping rule
-│   ├── tools.py           # FrameTools: ask_text / look / storyboard / scan + Observation
-│   ├── synthetic.py       # deterministic synthetic frames, smoke cases
-│   ├── video.py           # PyAV probing + timestamped frame extraction (window/max_side/dedupe)
-│   ├── eval_suite.py      # Strategy protocol, OneShotBaseline, suite runner, helios-bench CLI
-│   ├── investigate.py     # run_investigation(): answer + observations + trace + cost document
-│   └── web_cli.py         # helios-web launcher that delegates to backend/src/cli/server.py
-├── backend/src/           # FastAPI backend (mounted under /api/v1)
+├── src/
+│   ├── helios/            # installable library + CLIs (helios-cost, helios-bench, web launcher)
+│   │   ├── config.py      # paths, budget, Modal GPU prices, Roboflow prices, .env loader
+│   │   ├── cost.py        # CostLedger (JSONL), GPU job + Roboflow VLM cost estimates, helios-cost
+│   │   ├── answers.py     # answer normalisation, parse_yes_no, integer / yes-no / choice validators
+│   │   ├── bench.py       # latency statistics, SmokeCase, atomic JSON writer
+│   │   ├── media.py       # PNG base64 encoding, blank image, labelled contact sheets
+│   │   ├── roboflow.py    # Roboflow Serverless /infer/lmm client (auth, retries, timings)
+│   │   ├── gemini.py      # Google AI Studio generateContent client (controller LLM)
+│   │   ├── agent.py       # AgentController: JSON action loop over FrameTools, trace, stopping rule
+│   │   ├── tools.py       # FrameTools: ask_text / look / storyboard / scan + Observation
+│   │   ├── synthetic.py   # deterministic synthetic frames, smoke cases
+│   │   ├── video.py       # PyAV probing + timestamped frame extraction (window/max_side/dedupe)
+│   │   ├── eval_suite.py  # Strategy protocol, OneShotBaseline, suite runner, helios-bench CLI
+│   │   ├── investigate.py # run_investigation(): answer + observations + trace + cost document
+│   │   └── web_cli.py     # helios-web launcher that delegates to src/cli/server.py
 │   ├── main.py            # create_app(), FastAPI + CORS + lifespan + error handler, module app
 │   ├── cli/server.py      # uvicorn CLI entry point (helios-web)
 │   ├── core/

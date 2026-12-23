@@ -1,8 +1,9 @@
-"""Console-script shim that launches the FastAPI backend living in ``backend/src``.
+"""Console-script shim that launches the FastAPI app in the repo's ``src`` package.
 
-The backend uses absolute ``src.*`` imports and lives outside the installable ``helios`` package.
-Console scripts start with the ``Scripts`` directory on ``sys.path``, so this shim puts the repo's
-``backend`` directory first before delegating to ``src.cli.server:main``.
+The web backend uses absolute ``src.*`` imports and lives alongside the installable ``helios``
+package under ``src/core``, ``src/domain``, ``src/cli`` and ``src/main.py``. Console scripts start
+with the ``Scripts`` directory on ``sys.path``, so this shim puts the repo root first before
+delegating to ``src.cli.server:main``.
 """
 
 from __future__ import annotations
@@ -10,14 +11,14 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-BACKEND_DIR = Path(__file__).resolve().parents[2] / "backend"
+REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 def main(argv: list[str] | None = None) -> None:
-    """Make ``backend/src`` importable as ``src`` and run the server CLI."""
-    backend = str(BACKEND_DIR)
-    if backend not in sys.path:
-        sys.path.insert(0, backend)
+    """Make the repo root importable as ``src`` and run the server CLI."""
+    root = str(REPO_ROOT)
+    if root not in sys.path:
+        sys.path.insert(0, root)
     from src.cli.server import main as server_main
 
     server_main(argv)
