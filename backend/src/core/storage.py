@@ -1,4 +1,4 @@
-"""Filesystem layout for web investigations.
+"""Filesystem layout and media helpers for web investigations.
 
 Each run owns ``<data_dir>/runs/<run_id>/``:
 ``meta.json`` (request + video facts), ``status.json`` (live stage), ``result.json`` (evidence,
@@ -25,6 +25,26 @@ from helios.cost import utc_now_iso
 
 RUN_ID_PATTERN = re.compile(r"^web-(?:agent|one_shot)-\d{8}T\d{6}Z-[0-9a-f]{6}$")
 RUNS_DIRNAME = "runs"
+
+VIDEO_MEDIA_TYPES: dict[str, str] = {
+    ".mp4": "video/mp4",
+    ".m4v": "video/mp4",
+    ".mov": "video/quicktime",
+    ".webm": "video/webm",
+    ".mkv": "video/x-matroska",
+    ".avi": "video/x-msvideo",
+    ".mpeg": "video/mpeg",
+    ".mpg": "video/mpeg",
+    ".ts": "video/mp2t",
+    ".flv": "video/x-flv",
+    ".wmv": "video/x-ms-wmv",
+    ".3gp": "video/3gpp",
+}
+
+
+def video_media_type(path: Path) -> str:
+    """Return the response content type for a stored video, or a safe binary fallback."""
+    return VIDEO_MEDIA_TYPES.get(path.suffix.lower(), "application/octet-stream")
 
 
 @dataclass(frozen=True)

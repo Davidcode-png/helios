@@ -13,6 +13,7 @@ dependencies = [
     "fastapi>=0.115",
     "uvicorn[standard]>=0.30",
     "python-multipart>=0.0.9",
+    "pydantic-settings>=2.2",
 ]
 
 [dependency-groups]
@@ -24,7 +25,7 @@ dev = [
 [project.scripts]
 helios-cost = "helios.cost:main"
 helios-bench = "helios.eval_suite:main"
-helios-web = "helios.web.app:main"
+helios-web = "helios.web_cli:main"
 
 [build-system]
 requires = ["hatchling"]
@@ -35,7 +36,7 @@ packages = ["src/helios"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["."]
+pythonpath = ["backend", "."]
 addopts = "-q"
 
 [tool.ruff]

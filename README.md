@@ -300,35 +300,40 @@ with prompt and layout. n = 7, one run: this is not evidence that the agent beat
 
 ## Web API (FastAPI)
 
-The backend in `src/helios/web/` exposes Helios over HTTP so the React frontend (next phase) can
-upload a clip or run a bundled sample, ask a question, and poll the evidence. Run it locally with:
+The FastAPI backend lives in `backend/src/` in the same layout as SabiCheck (`main.py`, `cli/`,
+`core/`, `domain/api/`, `domain/models/`, `domain/schemas/`, `domain/services/`) and exposes
+Helios over HTTP so the React frontend (next phase) can upload a clip or run a bundled sample,
+ask a question, and poll the evidence. Run it locally with:
 
 ```bash
 uv run helios-web --port 8000          # http://127.0.0.1:8000; interactive docs at /docs
 ```
 
-`helios.web.app.create_app(settings: WebSettings | None = None)` is the app factory; importing
-`helios.web.app` also exposes module-level `app = create_app()` for uvicorn/Gunicorn. Routes stay
-thin wrappers around `InvestigationService` (`service.py`), which stores each run with
-`InvestigationStore` (`store.py`) and uses Pydantic request/response models (`models.py`).
+`src/main.py` defines `create_app()` and exposes module-level `app = create_app()` for
+uvicorn/Gunicorn; every API route is mounted under `/api/v1`. Routes in `domain/api/` stay thin
+wrappers around services in `domain/services/`; settings are a cached Pydantic `BaseSettings`
+singleton (`core/settings.py`, `core/config.py`) reading environment variables and the repo-root
+`.env`; run files live behind `core/storage.py`. The `helios-web` console script
+(`src/helios/web_cli.py`) adds `backend/` to `sys.path` and delegates to
+`backend/src/cli/server.py`.
 
 ### Endpoints
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| `GET` | `/` | service name, version, docs and health links |
-| `GET` | `/api/health` | liveness/readiness: `live_ready`, key booleans (never values), ledger budget summary, server limits |
-| `GET` | `/api/samples` | bundled sample clips with `poster_url`, `video_url`, `suggested_question`, `suggested_frames` |
-| `GET` | `/api/samples/{sample_id}/poster` | sample poster JPEG |
-| `GET` | `/api/samples/{sample_id}/video` | sample video (supports HTTP Range for `<video>`) |
-| `POST` | `/api/investigations` | multipart upload (`video`, `question`, `strategy`, `frames`, `start_s`, `end_s`, `max_steps`, `thinking_level`) → `202` |
-| `POST` | `/api/investigations/samples` | JSON body (see below) → `202` |
-| `GET` | `/api/investigations?limit=20` | newest-first run summaries (`limit` 1–100) |
-| `GET` | `/api/investigations/{run_id}` | full run detail: status/stage, config, video info, frame refs, answer, observations, controller trace, cost |
-| `GET` | `/api/investigations/{run_id}/frames/{index}` | sampled frame JPEG |
-| `GET` | `/api/investigations/{run_id}/video` | stored source video (Range supported) |
+| `GET` | `/api/v1` | service name, version, docs and health links |
+| `GET` | `/api/v1/health` | liveness/readiness: `live_ready`, key booleans (never values), ledger budget summary, server limits |
+| `GET` | `/api/v1/samples` | bundled sample clips with `poster_url`, `video_url`, `suggested_question`, `suggested_frames` |
+| `GET` | `/api/v1/samples/{sample_id}/poster` | sample poster JPEG |
+| `GET` | `/api/v1/samples/{sample_id}/video` | sample video (supports HTTP Range for `<video>`) |
+| `POST` | `/api/v1/investigations` | multipart upload (`video`, `question`, `strategy`, `frames`, `start_s`, `end_s`, `max_steps`, `thinking_level`) → `202` |
+| `POST` | `/api/v1/investigations/samples` | JSON body (see below) → `202` |
+| `GET` | `/api/v1/investigations?limit=20` | newest-first run summaries (`limit` 1–100) |
+| `GET` | `/api/v1/investigations/{run_id}` | full run detail: status/stage, config, video info, frame refs, answer, observations, controller trace, cost |
+| `GET` | `/api/v1/investigations/{run_id}/frames/{index}` | sampled frame JPEG |
+| `GET` | `/api/v1/investigations/{run_id}/video` | stored source video (Range supported) |
 
-`POST /api/investigations/samples` accepts:
+`POST /api/v1/investigations/samples` accepts:
 
 ```json
 {"sample_id": "pickup", "strategy": "agent", "frames": 6, "max_steps": 5, "thinking_level": "minimal"}
@@ -344,10 +349,10 @@ Both creation routes validate the request, store the video, and queue a daemon w
 returning as soon as the job is queued:
 
 ```json
-{"id": "web-one_shot-20261223T075209Z-cc9e01", "run_id": "web-one_shot-20261223T075209Z-cc9e01", "status": "queued", "status_url": "/api/investigations/web-one_shot-20261223T075209Z-cc9e01"}
+{"id": "web-one_shot-20261223T075209Z-cc9e01", "run_id": "web-one_shot-20261223T075209Z-cc9e01", "status": "queued", "status_url": "/api/v1/investigations/web-one_shot-20261223T075209Z-cc9e01"}
 ```
 
-Clients poll `GET /api/investigations/{id}`. `status` is one of `queued`, `running`, `done`,
+Clients poll `GET /api/v1/investigations/{id}`. `status` is one of `queued`, `running`, `done`,
 `failed`; `stage` is one of `queued`, `sampling`, `investigating`, `done`, `failed`. As soon as
 frames are extracted, `sampling` and `frames` appear in the detail even while the strategy is still
 running, so a timeline can render immediately. `frames` entries carry `index`, `timestamp_s`,
@@ -372,7 +377,7 @@ list):
 
 ### Bundled samples
 
-`assets/samples/index.json` lists the demo clips served by `/api/samples`:
+`assets/samples/index.json` lists the demo clips served by `/api/v1/samples`:
 
 | id | clip | resolution | suggested question |
 | --- | --- | --- | --- |
@@ -385,9 +390,10 @@ list):
 Each run owns `<data_dir>/runs/web-<strategy>-<UTC>-<6hex>/` with `meta.json` (request options,
 video probe), `status.json` (live status/stage), `result.json` (answer, observations, trace, cost),
 `source.<ext>` and `frames/frame_NN.jpg`. JSON writes are atomic (temp file + replace, with short
-retries on Windows when a polling reader briefly locks the target). Provider keys are only read
-from the environment (`.env` locally): health exposes booleans only, and keys are never written to
-run files. Absolute server paths (e.g. `video_path`) are stripped from API responses.
+retries on Windows when a polling reader briefly locks the target). Provider keys are read from
+the environment (`.env` locally) into the settings singleton: health exposes booleans only, and
+keys are never written to run files. Absolute server paths (e.g. `video_path`) are stripped from
+API responses.
 
 Default limits (all configurable through environment variables): upload ≤ 40 MB, video ≤ 90 s,
 1–16 sampled frames, question ≤ 500 chars, `max_steps` 1–10, 20 runs/hour per client, 2 concurrent
@@ -402,7 +408,7 @@ Keys are checked before a worker slot is reserved: missing `ROBOFLOW_API_KEY` (a
 | --- | --- | --- |
 | `ROBOFLOW_API_KEY` | — | Roboflow Serverless key (required for live runs) |
 | `GEMINI_API_KEY` | — | Google AI Studio key (required for `strategy=agent`) |
-| `HELIOS_CORS_ORIGINS` | `*` | comma-separated allowed browser origins |
+| `BACKEND_CORS_ORIGINS` | `*` | comma-separated allowed browser origins |
 | `HELIOS_WEB_DATA_DIR` | `data/web` | run storage directory |
 | `HELIOS_SAMPLES_DIR` | `assets/samples` | sample manifest and media directory |
 | `HELIOS_LEDGER` | `results/cost_ledger.jsonl` | shared cost ledger |
@@ -413,7 +419,10 @@ Keys are checked before a worker slot is reserved: missing `ROBOFLOW_API_KEY` (a
 | `HELIOS_WEB_MAX_STEPS` | `10` | agent step cap |
 | `HELIOS_WEB_RUNS_PER_HOUR` | `20` | per-client hourly run limit |
 | `HELIOS_WEB_MAX_CONCURRENT` | `2` | concurrent investigation workers |
+| `HELIOS_WEB_MAX_SIDE` | `768` | longest side of sampled frame JPEGs sent to models |
 | `HELIOS_WEB_STALE_AFTER_S` | `900` | age after which a stuck run is reported interrupted |
+| `HELIOS_WEB_MAX_NEW_TOKENS` | `512` | hosted VLM output token cap |
+| `HELIOS_WEB_CONTROLLER_MAX_OUTPUT_TOKENS` | `1024` | Gemini controller output token cap |
 | `HELIOS_ROBOFLOW_MODEL` | `qwen3vl-2b-instruct` | hosted VLM override |
 | `HELIOS_GEMINI_MODEL` | `gemini-3.5-flash-lite` | controller model override |
 
@@ -421,12 +430,12 @@ Keys are checked before a worker slot is reserved: missing `ROBOFLOW_API_KEY` (a
 
 `render.yaml` defines the Render Blueprint: a Python web service with build command
 `pip install uv && uv sync --frozen --no-dev`, start command
-`uv run --no-dev helios-web --host 0.0.0.0 --port $PORT`, health check `/api/health`, Python
-3.11.3, and `ROBOFLOW_API_KEY`, `GEMINI_API_KEY`, `HELIOS_CORS_ORIGINS` marked `sync: false` (set
-them in the Render dashboard). PyAV ships its own FFmpeg libraries, so no system packages or
+`uv run --no-dev helios-web --host 0.0.0.0 --port $PORT`, health check `/api/v1/health`, Python
+3.11.3, and `ROBOFLOW_API_KEY`, `GEMINI_API_KEY`, `BACKEND_CORS_ORIGINS` marked `sync: false`
+(set them in the Render dashboard). PyAV ships its own FFmpeg libraries, so no system packages or
 Dockerfile are needed. On the free plan the filesystem is ephemeral: run history and the ledger
 reset on redeploy or instance restart, and each instance keeps its own in-memory rate limits. The
-Vercel frontend (later phase) should point at the Render URL and set `HELIOS_CORS_ORIGINS` to the
+Vercel frontend (later phase) should point at the Render URL and set `BACKEND_CORS_ORIGINS` to the
 Vercel origin(s) instead of `*`.
 
 Live smoke test (real keys, 2026-12-23, via `helios-web` on localhost):
@@ -535,7 +544,7 @@ H100 0.001192.
 Helios/
 ├── pyproject.toml / uv.lock / .python-version
 ├── render.yaml            # Render Blueprint for the FastAPI backend
-├── assets/samples/        # bundled demo clips, posters and index.json (served by /api/samples)
+├── assets/samples/        # bundled demo clips, posters and index.json (served by /api/v1/samples)
 ├── src/helios/
 │   ├── config.py          # paths, budget, Modal GPU prices, Roboflow prices, .env loader
 │   ├── cost.py            # CostLedger (JSONL), GPU job + Roboflow VLM cost estimates, helios-cost
@@ -550,11 +559,20 @@ Helios/
 │   ├── video.py           # PyAV probing + timestamped frame extraction (window/max_side/dedupe)
 │   ├── eval_suite.py      # Strategy protocol, OneShotBaseline, suite runner, helios-bench CLI
 │   ├── investigate.py     # run_investigation(): answer + observations + trace + cost document
-│   └── web/               # FastAPI backend (helios-web)
-│       ├── app.py         # create_app(), routes, CORS, error mapping, CLI main()
-│       ├── service.py     # uploads, samples, worker jobs, limits, read models, health
-│       ├── store.py       # run directory layout + atomic JSON/frame storage
-│       └── models.py      # Pydantic request/response models
+│   └── web_cli.py         # helios-web launcher that delegates to backend/src/cli/server.py
+├── backend/src/           # FastAPI backend (mounted under /api/v1)
+│   ├── main.py            # create_app(), FastAPI + CORS + lifespan + error handler, module app
+│   ├── cli/server.py      # uvicorn CLI entry point (helios-web)
+│   ├── core/
+│   │   ├── settings.py    # Pydantic BaseSettings (env vars + repo-root .env)
+│   │   ├── config.py      # cached settings singleton + API_PREFIX
+│   │   ├── lifespan.py    # startup/shutdown hooks
+│   │   └── storage.py     # run directory layout, atomic JSON/frame storage, media types
+│   └── domain/
+│       ├── api/           # thin route modules: health, samples, investigations, router, deps, errors
+│       ├── models/        # domain models + constants (RunOptions, allowed video extensions)
+│       ├── schemas/       # Pydantic request/response schemas (base, health, sample, investigation)
+│       └── services/      # errors, health, samples, investigations (jobs, limits, read models)
 │   # next: React/Vercel frontend, dataset loaders, verification, budget-aware stopping, metrics
 ├── modal_app/
 │   ├── common.py          # pinned VLM, GPU, volumes, vllm_image

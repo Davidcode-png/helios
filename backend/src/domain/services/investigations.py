@@ -1,22 +1,18 @@
-"""Investigation service behind the FastAPI routes: uploads, jobs, samples, history, health.
+"""Investigation service behind the FastAPI routes: uploads, jobs, history and read models.
 
 Jobs run on daemon worker threads so an upload request returns immediately with HTTP 202 and the
-client polls ``GET /api/investigations/{id}``. Concurrency and per-client hourly run limits are
+client polls ``GET /api/v1/investigations/{id}``. Concurrency and per-client hourly run limits are
 in-memory (single-process) guards against burning free-tier quota on a public deployment.
 """
 
 from __future__ import annotations
 
-import json
 import logging
 import math
-import os
-import re
 import shutil
 import threading
 import time
 from collections import deque
-from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, BinaryIO
@@ -28,180 +24,36 @@ from helios.eval_suite import OneShotBaseline
 from helios.gemini import THINKING_LEVELS, GeminiClient, GeminiError
 from helios.roboflow import RoboflowClient, RoboflowError
 from helios.video import VideoError, extract_frames, probe_video
-from helios.web.models import (
-    BudgetStatus,
+from src.core.config import API_PREFIX, settings
+from src.core.storage import InvestigationStore, RunPaths
+from src.domain.models.investigation import (
+    ALLOWED_VIDEO_EXTENSIONS,
+    BROWSER_PLAYABLE_EXTENSIONS,
+    STRATEGY_NAMES,
+    RunOptions,
+)
+from src.domain.schemas.investigation import (
     FrameRef,
-    HealthResponse,
     InvestigationCreated,
     InvestigationDetail,
     InvestigationSummary,
-    KeysStatus,
-    LimitsInfo,
-    SampleEntry,
-    SampleInfo,
     VideoDetail,
 )
-from helios.web.store import InvestigationStore, RunPaths
+from src.domain.services import samples as samples_service
+from src.domain.services.errors import (
+    BusyError,
+    NotFoundError,
+    PayloadTooLargeError,
+    RateLimitError,
+    ServiceUnavailableError,
+    UnsupportedMediaError,
+    ValidationError,
+)
 
 logger = logging.getLogger(__name__)
 
-STRATEGY_NAMES = ("agent", "one_shot")
-ALLOWED_VIDEO_EXTENSIONS = frozenset(
-    {
-        ".mp4",
-        ".m4v",
-        ".mov",
-        ".webm",
-        ".mkv",
-        ".avi",
-        ".mpeg",
-        ".mpg",
-        ".ts",
-        ".flv",
-        ".wmv",
-        ".3gp",
-    }
-)
-BROWSER_PLAYABLE_EXTENSIONS = frozenset({".mp4", ".m4v", ".mov", ".webm"})
 UPLOAD_CHUNK_BYTES = 1024 * 1024
-SAMPLE_ID_PATTERN = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 RATE_WINDOW_S = 3600.0
-
-
-class ServiceError(RuntimeError):
-    """Base error mapped to an HTTP response by the app's exception handler."""
-
-    status_code = 500
-
-    def __init__(self, message: str, *, headers: dict[str, str] | None = None):
-        super().__init__(message)
-        self.headers = headers or {}
-
-
-class ValidationError(ServiceError):
-    status_code = 422
-
-
-class NotFoundError(ServiceError):
-    status_code = 404
-
-
-class UnsupportedMediaError(ServiceError):
-    status_code = 415
-
-
-class PayloadTooLargeError(ServiceError):
-    status_code = 413
-
-
-class RateLimitError(ServiceError):
-    status_code = 429
-
-    def __init__(self, message: str):
-        super().__init__(message, headers={"Retry-After": "60"})
-
-
-class BusyError(ServiceError):
-    status_code = 503
-
-    def __init__(self, message: str):
-        super().__init__(message, headers={"Retry-After": "5"})
-
-
-class ServiceUnavailableError(ServiceError):
-    status_code = 503
-
-
-@dataclass(frozen=True)
-class WebSettings:
-    """Deployment knobs; every field has a safe default and can come from the environment."""
-
-    data_dir: Path = field(default_factory=lambda: config.DATA_DIR / "web")
-    samples_dir: Path = field(default_factory=lambda: config.SAMPLES_DIR)
-    ledger_path: Path = field(default_factory=lambda: config.COST_LEDGER)
-    max_upload_mb: float = 40.0
-    max_video_seconds: float = 90.0
-    max_frames: int = 16
-    max_question_chars: int = 500
-    max_steps: int = 10
-    runs_per_hour: int = 20
-    max_concurrent: int = 2
-    max_side: int = 768
-    stale_after_s: float = 900.0
-    cors_origins: tuple[str, ...] = ("*",)
-    vlm_model: str | None = None
-    controller_model: str | None = None
-    max_new_tokens: int = config.VLM_MAX_NEW_TOKENS
-    controller_max_output_tokens: int = config.CONTROLLER_MAX_OUTPUT_TOKENS
-
-    @property
-    def max_upload_bytes(self) -> int:
-        return int(self.max_upload_mb * 1024 * 1024)
-
-    @classmethod
-    def from_env(cls) -> WebSettings:
-        """Build settings from ``HELIOS_WEB_*``/``HELIOS_CORS_ORIGINS`` variables."""
-        origins_raw = os.environ.get("HELIOS_CORS_ORIGINS", "*")
-        origins = tuple(origin.strip() for origin in origins_raw.split(",") if origin.strip())
-        return cls(
-            data_dir=_env_path("HELIOS_WEB_DATA_DIR", config.DATA_DIR / "web"),
-            samples_dir=_env_path("HELIOS_SAMPLES_DIR", config.SAMPLES_DIR),
-            max_upload_mb=_env_positive("HELIOS_WEB_MAX_UPLOAD_MB", 40.0, float),
-            max_video_seconds=_env_positive("HELIOS_WEB_MAX_VIDEO_SECONDS", 90.0, float),
-            max_frames=_env_positive("HELIOS_WEB_MAX_FRAMES", 16, int),
-            max_question_chars=_env_positive("HELIOS_WEB_MAX_QUESTION_CHARS", 500, int),
-            max_steps=_env_positive("HELIOS_WEB_MAX_STEPS", 10, int),
-            runs_per_hour=_env_positive("HELIOS_WEB_RUNS_PER_HOUR", 20, int),
-            max_concurrent=_env_positive("HELIOS_WEB_MAX_CONCURRENT", 2, int),
-            stale_after_s=_env_positive("HELIOS_WEB_STALE_AFTER_S", 900.0, float),
-            cors_origins=origins or ("*",),
-            vlm_model=os.environ.get("HELIOS_ROBOFLOW_MODEL") or None,
-            controller_model=os.environ.get("HELIOS_GEMINI_MODEL") or None,
-        )
-
-
-def _env_path(name: str, default: Path) -> Path:
-    raw = os.environ.get(name, "").strip()
-    return Path(raw) if raw else default
-
-
-def _env_positive(name: str, default: Any, cast: type) -> Any:
-    raw = os.environ.get(name, "").strip()
-    if not raw:
-        return default
-    try:
-        value = cast(raw)
-    except ValueError:
-        logger.warning("%s=%r is not a valid number; using %r", name, raw, default)
-        return default
-    if not math.isfinite(float(value)) or value <= 0:
-        logger.warning("%s=%r must be positive; using %r", name, raw, default)
-        return default
-    return value
-
-
-@dataclass(frozen=True)
-class RunOptions:
-    """Validated request options stored in ``meta.json``."""
-
-    question: str
-    strategy: str
-    frames: int
-    start_s: float | None = None
-    end_s: float | None = None
-    max_steps: int = 6
-    thinking_level: str | None = None
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "question": self.question,
-            "strategy": self.strategy,
-            "frames": self.frames,
-            "start_s": self.start_s,
-            "end_s": self.end_s,
-            "max_steps": self.max_steps,
-            "thinking_level": self.thinking_level,
-        }
 
 
 class _Slot:
@@ -243,107 +95,16 @@ def _age_seconds(timestamp: str | None) -> float:
     return max(0.0, (datetime.now(UTC) - moment).total_seconds())
 
 
-def _env_flag(name: str) -> bool:
-    return bool(os.environ.get(name, "").strip())
-
-
 class InvestigationService:
     """Synchronous core of the API; routes stay thin wrappers around this class."""
 
-    def __init__(self, settings: WebSettings, store: InvestigationStore | None = None):
-        self.settings = settings
+    def __init__(self, store: InvestigationStore | None = None):
+        # Storage root and worker slots are fixed for the lifetime of the app; limits and keys
+        # are read from the shared settings object at call time.
         self.store = store or InvestigationStore(settings.data_dir)
         self._slots = threading.Semaphore(settings.max_concurrent)
         self._lock = threading.Lock()
         self._requests: dict[str, deque[float]] = {}
-
-    # ---------------------------------------------------------------- system
-
-    def health(self) -> HealthResponse:
-        config.load_env()
-        keys = KeysStatus(
-            roboflow=_env_flag("ROBOFLOW_API_KEY"), gemini=_env_flag("GEMINI_API_KEY")
-        )
-        ledger = CostLedger(self.settings.ledger_path)
-        try:
-            spent = ledger.total_usd()
-            credits = ledger.roboflow_credits()
-            ledger_ok = True
-        except ValueError:
-            logger.warning("cost ledger %s is unreadable; reporting zero spend", ledger.path)
-            spent, credits, ledger_ok = 0.0, 0.0, False
-        budget = BudgetStatus(
-            spent_usd=round(spent, 6),
-            budget_usd=ledger.budget_usd,
-            remaining_usd=round(ledger.budget_usd - spent, 6),
-            roboflow_credits_used=round(credits, 8),
-            roboflow_free_credits_per_month=config.ROBOFLOW_FREE_CREDITS_PER_MONTH,
-            ledger_ok=ledger_ok,
-        )
-        limits = LimitsInfo(
-            max_upload_mb=self.settings.max_upload_mb,
-            max_video_seconds=self.settings.max_video_seconds,
-            max_frames=self.settings.max_frames,
-            max_question_chars=self.settings.max_question_chars,
-            max_steps=self.settings.max_steps,
-            runs_per_hour=self.settings.runs_per_hour,
-            max_concurrent=self.settings.max_concurrent,
-        )
-        return HealthResponse(
-            live_ready=keys.roboflow and keys.gemini, keys=keys, budget=budget, limits=limits
-        )
-
-    # --------------------------------------------------------------- samples
-
-    def _manifest(self) -> list[SampleEntry]:
-        manifest_path = self.settings.samples_dir / "index.json"
-        if not manifest_path.is_file():
-            return []
-        try:
-            raw = json.loads(manifest_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as exc:
-            logger.warning("sample manifest %s is unreadable: %s", manifest_path, exc)
-            return []
-        if not isinstance(raw, list):
-            logger.warning("sample manifest %s must be a JSON list", manifest_path)
-            return []
-        entries: list[SampleEntry] = []
-        for item in raw:
-            try:
-                entries.append(SampleEntry.model_validate(item))
-            except ValueError as exc:
-                logger.warning("skipping invalid sample entry in %s: %s", manifest_path, exc)
-        return entries
-
-    def samples(self) -> list[SampleInfo]:
-        return [
-            SampleInfo(
-                **entry.model_dump(),
-                poster_url=f"/api/samples/{entry.id}/poster",
-                video_url=f"/api/samples/{entry.id}/video",
-            )
-            for entry in self._manifest()
-        ]
-
-    def sample_entry(self, sample_id: str) -> SampleEntry:
-        if not SAMPLE_ID_PATTERN.fullmatch(sample_id):
-            raise NotFoundError(f"sample {sample_id!r} not found")
-        for entry in self._manifest():
-            if entry.id == sample_id:
-                return entry
-        raise NotFoundError(f"sample {sample_id!r} not found")
-
-    def sample_file(self, sample_id: str, kind: str) -> Path:
-        """Return the poster JPEG or video file of a bundled sample."""
-        entry = self.sample_entry(sample_id)
-        if kind not in ("video", "poster"):
-            raise NotFoundError(f"sample {sample_id!r} has no {kind}")
-        name = entry.filename if kind == "video" else entry.poster
-        root = self.settings.samples_dir.resolve()
-        path = (self.settings.samples_dir / name).resolve()
-        if root not in path.parents or not path.is_file():
-            raise NotFoundError(f"sample {kind} for {sample_id!r} is missing on the server")
-        return path
 
     # ------------------------------------------------------------ validation
 
@@ -358,19 +119,20 @@ class InvestigationService:
         max_steps: int,
         thinking_level: str | None,
     ) -> RunOptions:
+        """Validate request fields and return immutable options for ``meta.json``."""
         text = (question or "").strip()
         if not text:
             raise ValidationError("question must not be empty")
-        if len(text) > self.settings.max_question_chars:
+        if len(text) > settings.max_question_chars:
             raise ValidationError(
-                f"question must be at most {self.settings.max_question_chars} characters"
+                f"question must be at most {settings.max_question_chars} characters"
             )
         if strategy not in STRATEGY_NAMES:
             raise ValidationError(f"strategy must be one of {list(STRATEGY_NAMES)}")
-        if not 1 <= frames <= self.settings.max_frames:
-            raise ValidationError(f"frames must be between 1 and {self.settings.max_frames}")
-        if not 1 <= max_steps <= self.settings.max_steps:
-            raise ValidationError(f"max_steps must be between 1 and {self.settings.max_steps}")
+        if not 1 <= frames <= settings.max_frames:
+            raise ValidationError(f"frames must be between 1 and {settings.max_frames}")
+        if not 1 <= max_steps <= settings.max_steps:
+            raise ValidationError(f"max_steps must be between 1 and {settings.max_steps}")
         level = thinking_level or None
         if level is not None and level not in THINKING_LEVELS:
             raise ValidationError(
@@ -398,9 +160,8 @@ class InvestigationService:
     # ---------------------------------------------------- limits and readiness
 
     def _missing_keys(self, strategy: str) -> list[str]:
-        config.load_env()
-        missing = [] if _env_flag("ROBOFLOW_API_KEY") else ["ROBOFLOW_API_KEY"]
-        if strategy == "agent" and not _env_flag("GEMINI_API_KEY"):
+        missing = [] if settings.ROBOFLOW_API_KEY.strip() else ["ROBOFLOW_API_KEY"]
+        if strategy == "agent" and not settings.GEMINI_API_KEY.strip():
             missing.append("GEMINI_API_KEY")
         return missing
 
@@ -419,9 +180,9 @@ class InvestigationService:
             history = self._requests.setdefault(client_key, deque())
             while history and now - history[0] > RATE_WINDOW_S:
                 history.popleft()
-            if len(history) >= self.settings.runs_per_hour:
+            if len(history) >= settings.runs_per_hour:
                 raise RateLimitError(
-                    f"rate limit reached: at most {self.settings.runs_per_hour} investigations "
+                    f"rate limit reached: at most {settings.runs_per_hour} investigations "
                     "per hour; try again later"
                 )
             if not self._slots.acquire(blocking=False):
@@ -494,7 +255,7 @@ class InvestigationService:
             size, too_large = self._copy_upload(upload, source_path)
             if too_large:
                 raise PayloadTooLargeError(
-                    f"video exceeds the {self.settings.max_upload_mb:g} MB upload limit"
+                    f"video exceeds the {settings.max_upload_mb:g} MB upload limit"
                 )
             if size == 0:
                 raise ValidationError("uploaded video is empty")
@@ -504,10 +265,9 @@ class InvestigationService:
                     "could not read a video stream from the uploaded file; is it a valid video?"
                 )
             duration = float(probed["duration_s"])
-            if duration > self.settings.max_video_seconds:
+            if duration > settings.max_video_seconds:
                 raise ValidationError(
-                    f"video is {duration:.1f} s long; the limit is "
-                    f"{self.settings.max_video_seconds:g} s"
+                    f"video is {duration:.1f} s long; the limit is {settings.max_video_seconds:g} s"
                 )
             meta = self.store.read_meta(paths)
             meta["video"].update({"size_bytes": size, "probe": probed})
@@ -519,11 +279,14 @@ class InvestigationService:
             raise
         self._start_job(slot, paths, source_path)
         return InvestigationCreated(
-            id=run_id, run_id=run_id, status="queued", status_url=f"/api/investigations/{run_id}"
+            id=run_id,
+            run_id=run_id,
+            status="queued",
+            status_url=f"{API_PREFIX}/investigations/{run_id}",
         )
 
     def _copy_upload(self, upload: BinaryIO, target: Path) -> tuple[int, bool]:
-        limit = self.settings.max_upload_bytes
+        limit = settings.max_upload_bytes
         size = 0
         try:
             upload.seek(0)
@@ -544,8 +307,8 @@ class InvestigationService:
         self, *, client_key: str, sample_id: str, options: RunOptions
     ) -> InvestigationCreated:
         """Copy a bundled sample clip into a run directory and queue the investigation job."""
-        entry = self.sample_entry(sample_id)
-        sample_path = self.sample_file(sample_id, "video")
+        entry = samples_service.get_sample_entry(sample_id)
+        sample_path = samples_service.sample_file(sample_id, "video")
         self._require_keys(options.strategy)
         slot = self._reserve(client_key)
         paths: RunPaths | None = None
@@ -579,7 +342,10 @@ class InvestigationService:
             raise
         self._start_job(slot, paths, source_path)
         return InvestigationCreated(
-            id=run_id, run_id=run_id, status="queued", status_url=f"/api/investigations/{run_id}"
+            id=run_id,
+            run_id=run_id,
+            status="queued",
+            status_url=f"{API_PREFIX}/investigations/{run_id}",
         )
 
     # ---------------------------------------------------------------- jobs
@@ -633,7 +399,7 @@ class InvestigationService:
                 n_frames=options["frames"],
                 start_s=options.get("start_s"),
                 end_s=options.get("end_s"),
-                max_side=self.settings.max_side,
+                max_side=settings.max_side,
             )
         except VideoError as exc:
             self._mark_failed(
@@ -652,26 +418,26 @@ class InvestigationService:
             stage="investigating",
             sampling=self._clean_sampling(sampling),
         )
-        ledger = CostLedger(self.settings.ledger_path)
+        ledger = CostLedger(settings.ledger_path)
         case_id = f"video_{Path(meta['video']['filename']).stem}"[:64] or "video"
         shared = {
             "question": options["question"],
             "timestamps_s": sampling["timestamps_s"],
             "ledger": ledger,
             "run_id": run_id,
-            "model_id": self.settings.vlm_model,
-            "max_new_tokens": self.settings.max_new_tokens,
+            "model_id": settings.vlm_model,
+            "max_new_tokens": settings.max_new_tokens,
             "case_id": case_id,
         }
         try:
-            with RoboflowClient(model_id=self.settings.vlm_model) as client:
+            with RoboflowClient(model_id=settings.vlm_model) as client:
                 if options["strategy"] == "agent":
-                    with GeminiClient(model=self.settings.controller_model) as gemini:
+                    with GeminiClient(model=settings.controller_model) as gemini:
                         agent = AgentController(
                             gemini,
-                            model=self.settings.controller_model,
+                            model=settings.controller_model,
                             max_steps=options["max_steps"],
-                            max_output_tokens=self.settings.controller_max_output_tokens,
+                            max_output_tokens=settings.controller_max_output_tokens,
                             thinking_level=options.get("thinking_level"),
                         )
                         result = investigate.run_investigation(
@@ -806,7 +572,7 @@ class InvestigationService:
                 "message": "the result file is missing on the server",
             }
         if status_value in ("queued", "running") and (
-            _age_seconds(status_doc.get("updated_utc")) > self.settings.stale_after_s
+            _age_seconds(status_doc.get("updated_utc")) > settings.stale_after_s
         ):
             status_value, stage = "failed", "failed"
             error = error or {
@@ -822,7 +588,7 @@ class InvestigationService:
                 index=index,
                 timestamp_s=float(timestamp),
                 label=f"Frame {index} · {format_timecode(float(timestamp))}",
-                image_url=f"/api/investigations/{run_id}/frames/{index}",
+                image_url=f"{API_PREFIX}/investigations/{run_id}/frames/{index}",
             )
             for index, timestamp in enumerate(timestamps)
         ]
@@ -835,11 +601,9 @@ class InvestigationService:
             "end_s": options.get("end_s"),
             "max_steps": options.get("max_steps"),
             "thinking_level": options.get("thinking_level"),
-            "max_new_tokens": self.settings.max_new_tokens,
-            "max_side": self.settings.max_side,
-            "vlm_model": doc.get("model_id")
-            or self.settings.vlm_model
-            or config.ROBOFLOW_VLM_MODEL,
+            "max_new_tokens": settings.max_new_tokens,
+            "max_side": settings.max_side,
+            "vlm_model": doc.get("model_id") or settings.vlm_model or config.ROBOFLOW_VLM_MODEL,
             "controller_model": strategy_config.get("controller_model"),
         }
         source_path = paths.source_video()
@@ -869,10 +633,13 @@ class InvestigationService:
             usd=float(doc.get("usd") or 0.0),
             credits=float(doc.get("credits") or 0.0),
             wall_s=float(doc["wall_s"]) if doc.get("wall_s") is not None else None,
-            video_url=f"/api/investigations/{run_id}/video" if source_path is not None else None,
+            video_url=f"{API_PREFIX}/investigations/{run_id}/video"
+            if source_path is not None
+            else None,
         )
 
     def list_summaries(self, limit: int = 20) -> list[InvestigationSummary]:
+        """Return the newest runs as compact history rows."""
         summaries: list[InvestigationSummary] = []
         for run_id in self.store.list_run_ids():
             if len(summaries) >= limit:
@@ -901,6 +668,7 @@ class InvestigationService:
         return summaries
 
     def frame_file(self, run_id: str, index: int) -> Path:
+        """Return the stored JPEG of one sampled frame."""
         paths = self.store.paths(run_id)
         if paths is None:
             raise NotFoundError(f"investigation {run_id!r} not found")
@@ -912,6 +680,7 @@ class InvestigationService:
         return path
 
     def video_file(self, run_id: str) -> Path:
+        """Return the stored source video of a run."""
         paths = self.store.paths(run_id)
         if paths is None:
             raise NotFoundError(f"investigation {run_id!r} not found")

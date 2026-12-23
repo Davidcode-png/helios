@@ -5,7 +5,7 @@ services:
     plan: free
     buildCommand: pip install uv && uv sync --frozen --no-dev
     startCommand: uv run --no-dev helios-web --host 0.0.0.0 --port $PORT
-    healthCheckPath: /api/health
+    healthCheckPath: /api/v1/health
     autoDeploy: true
     envVars:
       - key: PYTHON_VERSION
@@ -14,7 +14,7 @@ services:
         sync: false
       - key: GEMINI_API_KEY
         sync: false
-      - key: HELIOS_CORS_ORIGINS
+      - key: BACKEND_CORS_ORIGINS
         sync: false
       - key: HELIOS_WEB_RUNS_PER_HOUR
         value: "20"

@@ -13,14 +13,15 @@ import av
 import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
+from src.core.config import settings
+from src.core.storage import RunPaths
+from src.main import create_app
 
 from helios import investigate
 from helios.agent import AgentController
 from helios.bench import write_json_atomic
-from helios.cost import CostEntry, utc_now_iso
-from helios.web.app import create_app
-from helios.web.service import WebSettings
-from helios.web.store import RunPaths
+from helios.cost import CostEntry, CostLedger, utc_now_iso
+from helios.video import VideoError
 
 TEST_ROBOFLOW_KEY = "test-roboflow-key"
 TEST_GEMINI_KEY = "test-gemini-key"
@@ -143,11 +144,27 @@ class RunRecorder:
         }
 
 
+OVERRIDE_FIELDS: dict[str, str] = {
+    "data_dir": "HELIOS_WEB_DATA_DIR",
+    "samples_dir": "HELIOS_SAMPLES_DIR",
+    "ledger_path": "HELIOS_LEDGER",
+    "vlm_model": "HELIOS_ROBOFLOW_MODEL",
+    "controller_model": "HELIOS_GEMINI_MODEL",
+    "max_upload_mb": "HELIOS_WEB_MAX_UPLOAD_MB",
+    "max_video_seconds": "HELIOS_WEB_MAX_VIDEO_SECONDS",
+    "max_frames": "HELIOS_WEB_MAX_FRAMES",
+    "max_question_chars": "HELIOS_WEB_MAX_QUESTION_CHARS",
+    "max_steps": "HELIOS_WEB_MAX_STEPS",
+    "runs_per_hour": "HELIOS_WEB_RUNS_PER_HOUR",
+    "max_concurrent": "HELIOS_WEB_MAX_CONCURRENT",
+    "max_side": "HELIOS_WEB_MAX_SIDE",
+    "stale_after_s": "HELIOS_WEB_STALE_AFTER_S",
+}
+
+
 @pytest.fixture
 def workspace(tmp_path, monkeypatch):
     """Temporary samples, data dir and ledger plus deterministic fake provider keys."""
-    monkeypatch.setenv("ROBOFLOW_API_KEY", TEST_ROBOFLOW_KEY)
-    monkeypatch.setenv("GEMINI_API_KEY", TEST_GEMINI_KEY)
     samples_dir = tmp_path / "samples"
     samples_dir.mkdir()
     clip_path = _encode_clip(samples_dir / "tiny.mp4")
@@ -170,14 +187,41 @@ def workspace(tmp_path, monkeypatch):
     (samples_dir / "index.json").write_text(json.dumps(manifest), encoding="utf-8")
     clip_bytes = clip_path.read_bytes()
 
-    def build(**overrides: Any) -> tuple[Any, WebSettings]:
-        settings = WebSettings(
-            data_dir=tmp_path / "web",
-            samples_dir=samples_dir,
-            ledger_path=tmp_path / "ledger.jsonl",
-            **overrides,
-        )
-        return create_app(settings), settings
+    defaults: dict[str, Any] = {
+        "ROBOFLOW_API_KEY": TEST_ROBOFLOW_KEY,
+        "GEMINI_API_KEY": TEST_GEMINI_KEY,
+        "HELIOS_ROBOFLOW_MODEL": "",
+        "HELIOS_GEMINI_MODEL": "",
+        "BACKEND_CORS_ORIGINS": "*",
+        "HELIOS_WEB_DATA_DIR": str(tmp_path / "web"),
+        "HELIOS_SAMPLES_DIR": str(samples_dir),
+        "HELIOS_LEDGER": str(tmp_path / "ledger.jsonl"),
+        "HELIOS_WEB_MAX_UPLOAD_MB": 40.0,
+        "HELIOS_WEB_MAX_VIDEO_SECONDS": 90.0,
+        "HELIOS_WEB_MAX_FRAMES": 16,
+        "HELIOS_WEB_MAX_QUESTION_CHARS": 500,
+        "HELIOS_WEB_MAX_STEPS": 10,
+        "HELIOS_WEB_RUNS_PER_HOUR": 20,
+        "HELIOS_WEB_MAX_CONCURRENT": 2,
+        "HELIOS_WEB_MAX_SIDE": 768,
+        "HELIOS_WEB_STALE_AFTER_S": 900.0,
+        "HELIOS_WEB_MAX_NEW_TOKENS": 512,
+        "HELIOS_WEB_CONTROLLER_MAX_OUTPUT_TOKENS": 1024,
+        "app_name": "Helios API",
+        "app_version": "0.1.0",
+        "debug": False,
+    }
+
+    def build(**overrides: Any) -> tuple[Any, Any]:
+        applied = dict(defaults)
+        for name, value in overrides.items():
+            field = OVERRIDE_FIELDS.get(name, name)
+            if field in ("HELIOS_ROBOFLOW_MODEL", "HELIOS_GEMINI_MODEL") and value is None:
+                value = ""
+            applied[field] = value
+        for name, value in applied.items():
+            monkeypatch.setattr(settings, name, value)
+        return create_app(), settings
 
     return {
         "build": build,
@@ -192,7 +236,7 @@ def _wait_for(client: TestClient, run_id: str, *, timeout: float = 10.0) -> dict
     deadline = time.monotonic() + timeout
     last: dict[str, Any] | None = None
     while time.monotonic() < deadline:
-        response = client.get(f"/api/investigations/{run_id}")
+        response = client.get(f"/api/v1/investigations/{run_id}")
         assert response.status_code == 200, response.text
         last = response.json()
         if last["status"] in ("done", "failed"):
@@ -220,7 +264,7 @@ def _upload(
         else:
             data[key] = str(value)
     return client.post(
-        "/api/investigations",
+        "/api/v1/investigations",
         data=data,
         files={"video": (filename, content, content_type)},
     )
@@ -229,7 +273,7 @@ def _upload(
 def _run_sample(client: TestClient, *, headers: dict[str, str] | None = None, **body: Any):
     payload = {"sample_id": "tiny", "strategy": "one_shot"}
     payload.update(body)
-    return client.post("/api/investigations/samples", json=payload, headers=headers)
+    return client.post("/api/v1/investigations/samples", json=payload, headers=headers)
 
 
 # --------------------------------------------------------------------------- system
@@ -249,12 +293,10 @@ def test_health_reports_keys_budget_limits_and_never_key_values(workspace):
         model="qwen3vl-2b-instruct",
         meta={"provider": "roboflow_serverless", "credits": 0.25},
     )
-    from helios.cost import CostLedger
-
     CostLedger(ledger_path).log(entry)
 
     client = TestClient(app)
-    response = client.get("/api/health")
+    response = client.get("/api/v1/health")
     assert response.status_code == 200
     body = response.json()
     assert body["status"] == "ok"
@@ -283,13 +325,13 @@ def test_health_reports_keys_budget_limits_and_never_key_values(workspace):
 
 
 def test_health_reports_missing_keys_and_corrupt_ledger(workspace, monkeypatch):
-    monkeypatch.setenv("ROBOFLOW_API_KEY", "")
-    monkeypatch.setenv("GEMINI_API_KEY", "")
     app, settings = workspace["build"]()
+    monkeypatch.setattr(settings, "ROBOFLOW_API_KEY", "")
+    monkeypatch.setattr(settings, "GEMINI_API_KEY", "")
     settings.ledger_path.parent.mkdir(parents=True, exist_ok=True)
     settings.ledger_path.write_text("not json\n", encoding="utf-8")
 
-    body = TestClient(app).get("/api/health").json()
+    body = TestClient(app).get("/api/v1/health").json()
     assert body["live_ready"] is False
     assert body["keys"] == {"roboflow": False, "gemini": False}
     assert body["budget"]["spent_usd"] == 0.0
@@ -299,18 +341,18 @@ def test_health_reports_missing_keys_and_corrupt_ledger(workspace, monkeypatch):
 def test_root_and_openapi(workspace):
     app, _ = workspace["build"]()
     client = TestClient(app)
-    assert client.get("/").json() == {
+    assert client.get("/api/v1").json() == {
         "service": "helios",
         "version": "0.1.0",
         "docs": "/docs",
-        "health": "/api/health",
+        "health": "/api/v1/health",
     }
     schema = client.get("/openapi.json").json()
     paths = schema["paths"]
-    assert "/api/health" in paths
-    assert "/api/investigations" in paths
-    assert "/api/investigations/samples" in paths
-    assert "/api/investigations/{run_id}/frames/{index}" in paths
+    assert "/api/v1/health" in paths
+    assert "/api/v1/investigations" in paths
+    assert "/api/v1/investigations/samples" in paths
+    assert "/api/v1/investigations/{run_id}/frames/{index}" in paths
 
 
 # -------------------------------------------------------------------------- samples
@@ -320,15 +362,15 @@ def test_samples_list_and_serve_manifest_assets(workspace):
     app, _ = workspace["build"]()
     client = TestClient(app)
 
-    response = client.get("/api/samples")
+    response = client.get("/api/v1/samples")
     assert response.status_code == 200
     samples = response.json()
     assert len(samples) == 1
     sample = samples[0]
     assert sample["id"] == "tiny"
     assert sample["suggested_question"] == workspace["manifest"][0]["suggested_question"]
-    assert sample["poster_url"] == "/api/samples/tiny/poster"
-    assert sample["video_url"] == "/api/samples/tiny/video"
+    assert sample["poster_url"] == "/api/v1/samples/tiny/poster"
+    assert sample["video_url"] == "/api/v1/samples/tiny/video"
 
     poster = client.get(sample["poster_url"])
     assert poster.status_code == 200
@@ -349,9 +391,9 @@ def test_samples_list_and_serve_manifest_assets(workspace):
 def test_sample_assets_and_ids_return_404(workspace):
     app, settings = workspace["build"]()
     client = TestClient(app)
-    assert client.get("/api/samples/missing/poster").status_code == 404
-    assert client.get("/api/samples/missing/video").status_code == 404
-    assert client.get("/api/samples/Not%20Valid/poster").status_code == 404
+    assert client.get("/api/v1/samples/missing/poster").status_code == 404
+    assert client.get("/api/v1/samples/missing/video").status_code == 404
+    assert client.get("/api/v1/samples/Not%20Valid/poster").status_code == 404
 
     # A manifest entry whose file escapes the samples directory must not be served.
     manifest = [
@@ -364,8 +406,8 @@ def test_sample_assets_and_ids_return_404(workspace):
     ]
     (settings.samples_dir / "index.json").write_text(json.dumps(manifest), encoding="utf-8")
     (settings.data_dir.parent / "outside.mp4").write_bytes(b"secret")
-    assert client.get("/api/samples/escape/video").status_code == 404
-    assert client.get("/api/samples/escape/poster").status_code == 404
+    assert client.get("/api/v1/samples/escape/video").status_code == 404
+    assert client.get("/api/v1/samples/escape/poster").status_code == 404
 
 
 # --------------------------------------------------------------------------- uploads
@@ -392,7 +434,7 @@ def test_upload_queues_investigation_and_serves_frames_video_and_detail(workspac
     run_id = created["id"]
     assert created["run_id"] == run_id
     assert created["status"] == "queued"
-    assert created["status_url"] == f"/api/investigations/{run_id}"
+    assert created["status_url"] == f"/api/v1/investigations/{run_id}"
     assert run_id.startswith("web-one_shot-")
 
     detail = _wait_for(client, run_id)
@@ -431,7 +473,7 @@ def test_upload_queues_investigation_and_serves_frames_video_and_detail(workspac
     assert video["frame_width"] == 160 and video["frame_height"] == 90
     assert video["size_bytes"] == len(workspace["clip_bytes"])
     assert video["browser_playable"] is True
-    assert detail["video_url"] == f"/api/investigations/{run_id}/video"
+    assert detail["video_url"] == f"/api/v1/investigations/{run_id}/video"
 
     sampling = detail["sampling"]
     assert sampling["n_frames"] == 4
@@ -443,7 +485,7 @@ def test_upload_queues_investigation_and_serves_frames_video_and_detail(workspac
     frames = detail["frames"]
     assert [frame["index"] for frame in frames] == [0, 1, 2, 3]
     assert [frame["image_url"] for frame in frames] == [
-        f"/api/investigations/{run_id}/frames/{index}" for index in range(4)
+        f"/api/v1/investigations/{run_id}/frames/{index}" for index in range(4)
     ]
     assert frames[0]["label"].startswith("Frame 0 · 00:")
     assert frames[1]["timestamp_s"] == sampling["timestamps_s"][1]
@@ -458,8 +500,8 @@ def test_upload_queues_investigation_and_serves_frames_video_and_detail(workspac
     assert video_response.headers["content-type"] == "video/mp4"
     assert video_response.content == workspace["clip_bytes"]
 
-    assert client.get(f"/api/investigations/{run_id}/frames/4").status_code == 404
-    assert client.get(f"/api/investigations/{run_id}/frames/-1").status_code == 404
+    assert client.get(f"/api/v1/investigations/{run_id}/frames/4").status_code == 404
+    assert client.get(f"/api/v1/investigations/{run_id}/frames/-1").status_code == 404
 
     assert len(recorder.calls) == 1
     call = recorder.calls[0]
@@ -580,7 +622,7 @@ def test_upload_validation_errors_do_not_leave_run_directories(workspace, monkey
         assert needle in response.json()["detail"], (fields, response.text)
 
     missing_video = client.post(
-        "/api/investigations", data={"question": "What colour?", "strategy": "one_shot"}
+        "/api/v1/investigations", data={"question": "What colour?", "strategy": "one_shot"}
     )
     assert missing_video.status_code == 422
 
@@ -690,7 +732,7 @@ def test_sample_run_out_of_range_window_fails_job_with_video_error(workspace, mo
     assert detail["frames"] == []
     assert detail["video"]["duration_s"] == pytest.approx(1.0, abs=0.05)
     assert detail["video_url"] is not None
-    assert client.get(f"/api/investigations/{detail['id']}/frames/0").status_code == 404
+    assert client.get(f"/api/v1/investigations/{detail['id']}/frames/0").status_code == 404
 
 
 # --------------------------------------------------------------------------- failures
@@ -710,7 +752,7 @@ def test_provider_error_in_result_marks_investigation_failed(workspace, monkeypa
     # Evidence gathered before the provider failure is kept for the trace panel.
     assert len(detail["observations"]) == 1
     assert detail["frames"]  # frames were sampled before the failed provider call
-    summary = client.get("/api/investigations").json()[0]
+    summary = client.get("/api/v1/investigations").json()[0]
     assert summary["status"] == "failed"
     assert summary["error_message"] == "credits exhausted"
     assert summary["answer"] is None
@@ -731,13 +773,12 @@ def test_unexpected_worker_exception_marks_investigation_failed(workspace, monke
 
 
 def test_extract_frames_error_marks_failed_before_sampling(workspace, monkeypatch):
-    from helios.video import VideoError
-    from helios.web import service as web_service
+    from src.domain.services import investigations as investigations_service
 
     def broken_extract(*args, **kwargs):
         raise VideoError("cannot decode")
 
-    monkeypatch.setattr(web_service, "extract_frames", broken_extract)
+    monkeypatch.setattr(investigations_service, "extract_frames", broken_extract)
     app, _ = workspace["build"]()
     client = TestClient(app)
     response = _run_sample(client)
@@ -758,22 +799,22 @@ def test_extract_frames_error_marks_failed_before_sampling(workspace, monkeypatc
 
 def test_missing_keys_return_503_and_do_not_create_runs(workspace, monkeypatch):
     monkeypatch.setattr(investigate, "run_investigation", RunRecorder())
-    monkeypatch.setenv("ROBOFLOW_API_KEY", "")
-    monkeypatch.setenv("GEMINI_API_KEY", TEST_GEMINI_KEY)
     app, _ = workspace["build"]()
+    monkeypatch.setattr(settings, "ROBOFLOW_API_KEY", "")
+    monkeypatch.setattr(settings, "GEMINI_API_KEY", TEST_GEMINI_KEY)
     client = TestClient(app)
 
     for payload in (
         {"sample_id": "tiny", "strategy": "agent"},
         {"sample_id": "tiny", "strategy": "one_shot"},
     ):
-        response = client.post("/api/investigations/samples", json=payload)
+        response = client.post("/api/v1/investigations/samples", json=payload)
         assert response.status_code == 503
         assert "ROBOFLOW_API_KEY" in response.json()["detail"]
         assert "GEMINI_API_KEY" not in response.json()["detail"]
 
-    monkeypatch.setenv("ROBOFLOW_API_KEY", TEST_ROBOFLOW_KEY)
-    monkeypatch.setenv("GEMINI_API_KEY", "")
+    monkeypatch.setattr(settings, "ROBOFLOW_API_KEY", TEST_ROBOFLOW_KEY)
+    monkeypatch.setattr(settings, "GEMINI_API_KEY", "")
     agent_response = _run_sample(client, strategy="agent")
     assert agent_response.status_code == 503
     assert "GEMINI_API_KEY" in agent_response.json()["detail"]
@@ -853,7 +894,7 @@ def test_list_investigations_is_newest_first_and_respects_limit(workspace, monke
         created.append((run_id, question))
         time.sleep(0.01)
 
-    listing = client.get("/api/investigations").json()
+    listing = client.get("/api/v1/investigations").json()
     assert [item["question"] for item in listing] == ["Third?", "Second?", "First?"]
     assert [item["id"] for item in listing] == [run_id for run_id, _ in reversed(created)]
     assert listing[0]["status"] == "done"
@@ -865,21 +906,21 @@ def test_list_investigations_is_newest_first_and_respects_limit(workspace, monke
     assert listing[0]["wall_s"] == pytest.approx(0.123)
     assert listing[0]["error_message"] is None
 
-    limited = client.get("/api/investigations?limit=2").json()
+    limited = client.get("/api/v1/investigations?limit=2").json()
     assert [item["question"] for item in limited] == ["Third?", "Second?"]
-    assert client.get("/api/investigations?limit=0").status_code == 422
-    assert client.get("/api/investigations?limit=101").status_code == 422
+    assert client.get("/api/v1/investigations?limit=0").status_code == 422
+    assert client.get("/api/v1/investigations?limit=101").status_code == 422
 
 
 def test_unknown_and_malformed_run_ids_return_404(workspace):
     app, _ = workspace["build"]()
     client = TestClient(app)
     for path in (
-        "/api/investigations/web-agent-20260101T000000Z-abcdef",
-        "/api/investigations/not-a-run",
-        "/api/investigations/..%2F..%2Fetc",
-        "/api/investigations/not-a-run/frames/0",
-        "/api/investigations/not-a-run/video",
+        "/api/v1/investigations/web-agent-20260101T000000Z-abcdef",
+        "/api/v1/investigations/not-a-run",
+        "/api/v1/investigations/..%2F..%2Fetc",
+        "/api/v1/investigations/not-a-run/frames/0",
+        "/api/v1/investigations/not-a-run/video",
     ):
         response = client.get(path)
         assert response.status_code == 404, (path, response.text)
@@ -924,21 +965,21 @@ def test_stale_running_and_missing_result_runs_are_reported_failed(workspace):
         "agent",
         {"status": "running", "stage": "investigating", "updated_utc": "2020-01-01T00:00:00+00:00"},
     )
-    stale_detail = client.get(f"/api/investigations/{stale.run_id}").json()
+    stale_detail = client.get(f"/api/v1/investigations/{stale.run_id}").json()
     assert stale_detail["status"] == "failed"
     assert stale_detail["stage"] == "failed"
     assert stale_detail["error"]["type"] == "Interrupted"
     assert stale_detail["question"] == "Is it pink?"
     assert stale_detail["video"]["duration_s"] == pytest.approx(1.0)
     assert stale_detail["video_url"] is None
-    assert client.get(f"/api/investigations/{stale.run_id}/frames/0").status_code == 404
-    assert client.get(f"/api/investigations/{stale.run_id}/video").status_code == 404
+    assert client.get(f"/api/v1/investigations/{stale.run_id}/frames/0").status_code == 404
+    assert client.get(f"/api/v1/investigations/{stale.run_id}/video").status_code == 404
 
     missing = make_run(
         "one_shot",
         {"status": "done", "stage": "done", "updated_utc": utc_now_iso()},
     )
-    missing_detail = client.get(f"/api/investigations/{missing.run_id}").json()
+    missing_detail = client.get(f"/api/v1/investigations/{missing.run_id}").json()
     assert missing_detail["status"] == "failed"
     assert missing_detail["error"]["type"] == "MissingResult"
 
@@ -946,12 +987,12 @@ def test_stale_running_and_missing_result_runs_are_reported_failed(workspace):
         "one_shot",
         {"status": "queued", "stage": "queued", "updated_utc": utc_now_iso()},
     )
-    fresh_detail = client.get(f"/api/investigations/{fresh.run_id}").json()
+    fresh_detail = client.get(f"/api/v1/investigations/{fresh.run_id}").json()
     assert fresh_detail["status"] == "queued"
     assert fresh_detail["stage"] == "queued"
     assert fresh_detail["error"] is None
     assert fresh_detail["frames"] == []
     assert fresh_detail["video"]["filename"] == "tiny.mp4"
 
-    listing = client.get("/api/investigations").json()
+    listing = client.get("/api/v1/investigations").json()
     assert {item["id"] for item in listing} == {stale.run_id, missing.run_id, fresh.run_id}
