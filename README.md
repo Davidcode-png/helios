@@ -10,9 +10,10 @@ Iterative Temporal Investigation.*
 Status: **first vertical slice** — cost ledger, a working **Roboflow hosted-inference path** with
 the one-shot baseline, a working **agent loop** driven by a Google AI Studio **Gemini controller**,
 both evaluated on the synthetic smoke cases, a **FastAPI backend** for video investigations
-(uploads, bundled samples, polling, frames/video serving, cost ledger), and a hardened **Modal GPU
-smoke test** that is currently paused because the Modal account has no accepted payment method.
-The React/Vercel frontend is the next phase.
+(uploads, bundled samples, polling, frames/video serving, cost ledger), a **React/Vite frontend**
+(`frontend/`, deployable to Vercel) with the workspace, upload/sample composer, live progress and
+evidence/trace/cost views, and a hardened **Modal GPU smoke test** that is currently paused because
+the Modal account has no accepted payment method.
 
 ## Constraints this repo is designed around
 
@@ -302,7 +303,7 @@ with prompt and layout. n = 7, one run: this is not evidence that the agent beat
 
 The FastAPI backend lives in `src/core/` and `src/domain/` in the same layout as SabiCheck
 (`main.py`, `cli/`, `core/`, `domain/api/`, `domain/models/`, `domain/schemas/`,
-`domain/services/`) and exposes Helios over HTTP so the React frontend (next phase) can upload a
+`domain/services/`) and exposes Helios over HTTP so the React frontend in `frontend/` can upload a
 clip or run a bundled sample, ask a question, and poll the evidence. Run it locally with:
 
 ```bash
@@ -434,9 +435,9 @@ Keys are checked before a worker slot is reserved: missing `ROBOFLOW_API_KEY` (a
 3.11.3, and `ROBOFLOW_API_KEY`, `GEMINI_API_KEY`, `BACKEND_CORS_ORIGINS` marked `sync: false`
 (set them in the Render dashboard). PyAV ships its own FFmpeg libraries, so no system packages or
 Dockerfile are needed. On the free plan the filesystem is ephemeral: run history and the ledger
-reset on redeploy or instance restart, and each instance keeps its own in-memory rate limits. The
-Vercel frontend (later phase) should point at the Render URL and set `BACKEND_CORS_ORIGINS` to the
-Vercel origin(s) instead of `*`.
+reset on redeploy or instance restart, and each instance keeps its own in-memory rate limits. Point
+the Vercel frontend at the Render URL (`VITE_API_BASE_URL=https://<render-service>.onrender.com/api/v1`)
+and set `BACKEND_CORS_ORIGINS` on Render to the Vercel origin(s) instead of `*`.
 
 Live smoke test (real keys, 2026-12-23, via `helios-web` on localhost):
 
@@ -451,6 +452,77 @@ Live smoke test (real keys, 2026-12-23, via `helios-web` on localhost):
 - Ledger after both runs: 51 entries, $0.0761 imputed spent, $12.9239 of the $13 budget remaining,
   Roboflow free-tier usage 0.0181 / 10 credits (all on free tiers; USD is list-price replacement
   value).
+
+## Frontend (React + Vite)
+
+`frontend/` is a Vite + React + TypeScript SPA styled around the Helios palette (paper `#fff9fb`,
+ink `#252627`, steel blue `#4b88a2`, crimson `#bb0a21`, gray `#d3d4d9`) with a dark sidebar,
+serif display headings, and self-hosted Inter / Instrument Serif fonts. It talks only to the
+`/api/v1` backend described above.
+
+```bash
+cd frontend
+npm install
+npm run dev -- --host 127.0.0.1          # http://127.0.0.1:5173; proxies /api to 127.0.0.1:8000
+npm run typecheck                        # tsc -b --pretty false
+npm run build                            # tsc -b && vite build -> dist/
+npm run preview                          # serve dist/ locally
+```
+
+Run the backend with `uv run helios-web --port 8000` in another terminal first. The dev server
+proxies `/api`, `/docs`, `/redoc` and `/openapi.json` to `VITE_DEV_PROXY_TARGET` (default
+`http://127.0.0.1:8000`). `VITE_API_BASE_URL` (see `frontend/.env.example`) defaults to `/api/v1`
+and is used as-is in production builds.
+
+**What the UI does**
+
+- **Workspace (`/`)**: backend/key/budget status pills, recent runs (newest first, refreshed after
+  each run), and a composer that accepts either a bundled sample (with poster, suggested question
+  and suggested frame count) or an uploaded video (drag/drop or picker, browser preview, extension
+  and duration checks before upload). Strategy cards pick `agent` or `one_shot`; advanced controls
+  expose frames (1–16), `max_steps` (1–10) and thinking level (`Auto` leaves it unset). The
+  question is prefilled from the selected sample and editable; the composer submits `multipart`
+  for uploads or JSON for samples and navigates to the created run.
+- **Investigation (`/runs/:id`)**: a live stage card (sampling → investigating → answer) with an
+  elapsed timer while the run is `queued`/`running`, polled every 900 ms with automatic retries on
+  transient errors and a warning banner if a refresh fails. When finished it shows the answer with
+  clickable frame chips, the observation evidence list (tool badge, prompt, answer, model/timing
+  metadata), the Gemini controller trace (expandable steps, raw payloads, final answer), the source
+  video with clickable sampled-frame filmstrip (chips and thumbnails seek the `<video>` to the
+  frame timestamp), a cost card (total, ledger basis, token usage, assumptions), and run details
+  (request, video probe, models, sampling). Failed runs show the error card with meta/hint; unknown
+  ids show a not-found state; deep links and browser back/forward work via `pushState`/`popstate`.
+- **Layout**: fixed sidebar on desktop, off-canvas drawer with backdrop on ≤1024 px, responsive
+  single-column investigation layout on narrow screens, reduced-motion support, keyboard-visible
+  focus rings and ARIA labels on icon-only controls.
+
+**Code shape**: `src/api/` (typed fetch client + `ApiError` and response types), `src/hooks/`
+(route/navigation, shared resources, samples/history/health, polling investigation, object URLs,
+copy feedback, elapsed timer), `src/features/home/` (hero, composer, strategy picker, upload
+dropzone, sample grid, recent runs), `src/features/investigation/` (answer, evidence, trace, video,
+cost, details, stage/error states), `src/features/layout/` (app shell, sidebar), `src/components/`
+(shared primitives), `src/lib/` (formatters, labels, routes), `src/styles/` (tokens + global CSS).
+Vite config lives in `frontend/vite.config.ts`; `frontend/vercel.json` rewrites all paths to
+`index.html` for SPA routing.
+
+### Deploying on Vercel (frontend)
+
+Import the repo in Vercel and set:
+
+| Setting | Value |
+| --- | --- |
+| Root Directory | `frontend` |
+| Framework Preset | Vite |
+| Build Command | `npm run build` |
+| Output Directory | `dist` |
+| Environment variable | `VITE_API_BASE_URL=https://<render-service>.onrender.com/api/v1` |
+
+Then set `BACKEND_CORS_ORIGINS=https://<vercel-app>.vercel.app` on the Render service (comma-separate
+preview domains if needed) and redeploy the backend. `VITE_API_BASE_URL` is baked in at build time,
+so change it and redeploy the frontend if the Render URL changes. Assets (frame JPEGs, sample
+posters/videos, source video) are resolved against the backend origin derived from
+`VITE_API_BASE_URL`; the browser loads them directly from Render. Note that Render's free tier
+sleeps after inactivity, so the first request from a cold frontend can take a little while.
 
 ## Modal path (paused: payment method required)
 
@@ -573,7 +645,23 @@ Helios/
 │       ├── models/        # domain models + constants (RunOptions, allowed video extensions)
 │       ├── schemas/       # Pydantic request/response schemas (base, health, sample, investigation)
 │       └── services/      # errors, health, samples, investigations (jobs, limits, read models)
-│   # next: React/Vercel frontend, dataset loaders, verification, budget-aware stopping, metrics
+│   # next: dataset loaders, verification, budget-aware stopping, metrics
+├── frontend/              # React + Vite + TypeScript SPA (Vercel target)
+│   ├── package.json / package-lock.json / tsconfig*.json / vite.config.ts / vercel.json
+│   ├── index.html         # SPA shell (title, meta, favicon)
+│   ├── public/favicon.svg
+│   └── src/
+│       ├── api/           # typed fetch client (ApiError) + API response types
+│       ├── components/    # BrandMark, AppLink, StatusPill, CopyButton, EmptyState
+│       ├── features/
+│       │   ├── layout/    # AppShell, Sidebar (desktop rail + mobile drawer)
+│       │   ├── home/      # HomePage, HomeHero, ComposerCard, StrategyPicker, UploadDropzone, SampleGrid, RecentRuns
+│       │   └── investigation/ # InvestigationPage, RunHeader, StageProgress, AnswerCard, EvidenceList, TracePanel, VideoPanel, CostCard, RunDetailsPanel, RunErrorCard
+│       ├── hooks/         # useRoute/useNavigation, useResource, health/samples/history, useInvestigation, helpers
+│       ├── lib/           # formatters, labels, routes
+│       ├── styles/        # tokens.css (palette, scales, type, shadows) + global.css
+│       ├── App.tsx / main.tsx
+│       └── vite-env.d.ts
 ├── modal_app/
 │   ├── common.py          # pinned VLM, GPU, volumes, vllm_image
 │   ├── smoke.py           # GPU smoke test and microbenchmark (modal run)
@@ -594,7 +682,7 @@ Helios/
 | 3. CV tools | `inspect_segment`, `detect_objects`, `track_objects`, `localise_event`; **baseline C** (fixed pipeline) | |
 | 4. Agent | question analysis, tool selection, iteration, evidence ledger, verification, budget/stopping rule; **agent D** | controller loop + JSON action schema + step bound on synthetic cases **done**; evidence ledger on real videos, verification and budget-aware stopping next |
 | 5. Evaluation | locked test set; experiments 1–4; ablations (no iteration, no verification, fixed order, budget sweep) | |
-| 6. Calibration + demo | risk–coverage, error taxonomy, minimal viewer, write-up | |
+| 6. Calibration + demo | risk–coverage, error taxonomy, minimal viewer, write-up | web viewer (React frontend + FastAPI backend) **done**; calibration and write-up next |
 
 Primary benchmark: **NExT-GQA** (answerable + unanswerable questions with temporal grounding
 windows). **ActivityNet Captions** is used only for retrieval (R@K), not as a VideoQA benchmark.

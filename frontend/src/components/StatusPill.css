@@ -1,0 +1,47 @@
+.status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border-radius: 999px;
+  font-weight: 650;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  border: 1px solid transparent;
+  line-height: 1;
+}
+
+.status-pill--md {
+  height: 28px;
+  padding: 0 11px;
+  font-size: 12.5px;
+}
+
+.status-pill--sm {
+  height: 24px;
+  padding: 0 9px;
+  font-size: 11.5px;
+}
+
+.status-pill--queued {
+  color: var(--ink-600);
+  background: rgba(37, 38, 39, 0.06);
+  border-color: rgba(37, 38, 39, 0.1);
+}
+
+.status-pill--running {
+  color: var(--blue-800);
+  background: var(--blue-050);
+  border-color: rgba(75, 136, 162, 0.3);
+}
+
+.status-pill--done {
+  color: var(--success-700);
+  background: var(--success-050);
+  border-color: rgba(31, 122, 92, 0.24);
+}
+
+.status-pill--failed {
+  color: var(--crimson-700);
+  background: var(--crimson-050);
+  border-color: rgba(187, 10, 33, 0.24);
+}

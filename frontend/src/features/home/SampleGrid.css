@@ -1,0 +1,225 @@
+.sample-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 18px;
+}
+
+.sample-card {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 22px;
+  background: var(--surface);
+  overflow: hidden;
+  text-align: left;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  box-shadow: var(--shadow-sm);
+  transition:
+    transform 0.22s cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 0.22s ease,
+    border-color 0.2s ease;
+}
+
+.sample-card:hover {
+  transform: translateY(-4px);
+  box-shadow: var(--shadow-md);
+  border-color: rgba(37, 38, 39, 0.22);
+}
+
+.sample-card--selected {
+  border-color: var(--blue-600);
+  box-shadow:
+    0 0 0 1px var(--blue-600),
+    var(--shadow-md);
+}
+
+.sample-card__media {
+  position: relative;
+  display: block;
+  aspect-ratio: 16 / 9;
+  overflow: hidden;
+  background: #1c1d1e;
+}
+
+.sample-card__poster {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transition: transform 0.5s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.sample-card:hover .sample-card__poster {
+  transform: scale(1.045);
+}
+
+.sample-card__duration {
+  position: absolute;
+  right: 10px;
+  bottom: 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px;
+  border-radius: 999px;
+  background: rgba(20, 21, 22, 0.74);
+  color: var(--color-paper);
+  font-size: 11.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+}
+
+.sample-card__selected {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 9px;
+  border-radius: 999px;
+  background: var(--ink-800);
+  color: var(--color-paper);
+  font-size: 11px;
+  font-weight: 650;
+  box-shadow: 0 8px 18px -10px rgba(0, 0, 0, 0.6);
+}
+
+.sample-card__body {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  gap: 8px;
+  padding: 17px 18px 16px;
+}
+
+.sample-card__title {
+  display: block;
+  font-family: var(--font-display);
+  font-weight: 400;
+  font-size: 26px;
+  line-height: 1.05;
+  color: var(--ink-800);
+}
+
+.sample-card__desc {
+  display: block;
+  font-size: 13.5px;
+  line-height: 1.55;
+  color: var(--ink-500);
+}
+
+.sample-card__question {
+  display: flex;
+  gap: 7px;
+  margin-top: 2px;
+  padding: 10px 11px;
+  border-radius: 12px;
+  background: var(--paper-2);
+  color: var(--ink-600);
+  font-size: 12.5px;
+  font-style: italic;
+  line-height: 1.5;
+}
+
+.sample-card__question svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+  color: var(--blue-600);
+}
+
+.sample-card__foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: auto;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+
+.sample-card__meta {
+  font-size: 11.5px;
+  color: var(--ink-500);
+  font-variant-numeric: tabular-nums;
+}
+
+.sample-card__cta {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12.5px;
+  font-weight: 650;
+  color: var(--blue-700);
+  white-space: nowrap;
+  transition: gap 0.18s ease;
+}
+
+.sample-card:hover .sample-card__cta {
+  gap: 8px;
+}
+
+.sample-card--selected .sample-card__cta {
+  color: var(--ink-800);
+}
+
+.sample-card-skeleton {
+  border: 1px solid var(--line);
+  border-radius: 22px;
+  background: var(--surface);
+  overflow: hidden;
+}
+
+.sample-card-skeleton__media {
+  display: block;
+  aspect-ratio: 16 / 9;
+  border-radius: 0;
+}
+
+.sample-card-skeleton__body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 18px;
+}
+
+.sample-empty {
+  padding: 30px 24px;
+  border: 1px dashed var(--line-strong);
+  border-radius: 20px;
+  text-align: center;
+  color: var(--ink-500);
+  font-size: 14px;
+}
+
+.sample-empty p {
+  margin: 0;
+}
+
+@media (max-width: 640px) {
+  .sample-card:hover {
+    transform: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sample-card,
+  .sample-card__poster,
+  .sample-card__cta {
+    transition: none;
+  }
+
+  .sample-card:hover {
+    transform: none;
+  }
+
+  .sample-card:hover .sample-card__poster {
+    transform: none;
+  }
+}
