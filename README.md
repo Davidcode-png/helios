@@ -457,8 +457,8 @@ Live smoke test (real keys, 2026-12-23, via `helios-web` on localhost):
 
 `frontend/` is a Vite + React + TypeScript SPA styled around the Helios palette (paper `#fff9fb`,
 ink `#252627`, steel blue `#4b88a2`, crimson `#bb0a21`, gray `#d3d4d9`) with a dark sidebar,
-serif display headings, and self-hosted Inter / Instrument Serif fonts. It talks only to the
-`/api/v1` backend described above.
+solid-color surfaces (no gradients), and the self-hosted Oxygen typeface throughout (300/400/700).
+It talks only to the `/api/v1` backend described above.
 
 ```bash
 cd frontend

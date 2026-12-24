@@ -8,10 +8,7 @@
   gap: 18px;
   padding: 24px 16px 16px;
   color: #f4eef0;
-  background:
-    radial-gradient(120% 55% at 0% 0%, rgba(75, 136, 162, 0.28), transparent 58%),
-    radial-gradient(90% 40% at 100% 100%, rgba(187, 10, 33, 0.2), transparent 62%),
-    #1f2021;
+  background: #1f2021;
   border-right: 1px solid rgba(255, 255, 255, 0.06);
   overflow-y: auto;
 }
@@ -44,19 +41,22 @@
 }
 
 .sidebar__brand-name {
-  font-family: var(--font-display);
-  font-size: 30px;
-  letter-spacing: 0.005em;
+  font-family: var(--font-brand);
+  font-weight: 700;
+  font-size: 27px;
+  line-height: 1;
+  letter-spacing: -0.015em;
   color: var(--color-paper);
 }
 
 .sidebar__brand-tag {
-  margin-top: 4px;
+  margin-top: 5px;
   font-size: 10.5px;
-  letter-spacing: 0.14em;
+  font-weight: 400;
+  line-height: 1.2;
+  letter-spacing: 0.12em;
   text-transform: uppercase;
   color: rgba(255, 249, 251, 0.5);
-  font-weight: 600;
 }
 
 .sidebar__close {
@@ -86,7 +86,7 @@
   font-size: 14px;
   font-weight: 650;
   color: var(--color-paper);
-  background: linear-gradient(180deg, #cf152b 0%, var(--color-crimson) 55%, #a3081c 100%);
+  background: var(--color-crimson);
   box-shadow:
     0 12px 26px -12px rgba(187, 10, 33, 0.85),
     inset 0 1px 0 rgba(255, 255, 255, 0.18);
@@ -164,11 +164,13 @@
 
 .sidebar__label {
   margin: 0;
-  font-size: 10.5px;
+  font-family: var(--font-brand);
   font-weight: 700;
-  letter-spacing: 0.14em;
+  font-size: 10.5px;
+  line-height: 1.2;
+  letter-spacing: 0.12em;
   text-transform: uppercase;
-  color: rgba(255, 249, 251, 0.42);
+  color: rgba(255, 249, 251, 0.46);
 }
 
 .sidebar__count {
@@ -350,7 +352,7 @@
   height: 100%;
   min-width: 2px;
   border-radius: inherit;
-  background: linear-gradient(90deg, #4b88a2, #8fc3d8);
+  background: var(--color-blue);
 }
 
 .sidebar__caption {

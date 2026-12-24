@@ -53,9 +53,11 @@
   }
 
   .topbar__brand-name {
-    font-family: var(--font-display);
-    font-size: 24px;
+    font-family: var(--font-brand);
+    font-weight: 700;
+    font-size: 22px;
     line-height: 1;
+    letter-spacing: -0.015em;
   }
 
   .topbar__spacer {

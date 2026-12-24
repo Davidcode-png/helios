@@ -15,7 +15,7 @@ body {
   margin: 0;
   min-height: 100vh;
   font-family: var(--font-sans);
-  font-size: 14px;
+  font-size: 14.5px;
   line-height: 1.5;
   color: var(--ink-800);
   background: var(--color-paper);
@@ -62,15 +62,6 @@ summary::marker {
 @keyframes spin {
   to {
     transform: rotate(360deg);
-  }
-}
-
-@keyframes shimmer {
-  0% {
-    background-position: 120% 0;
-  }
-  100% {
-    background-position: -120% 0;
   }
 }
 
@@ -146,7 +137,7 @@ summary::marker {
 
 .btn--primary {
   color: var(--color-paper);
-  background: linear-gradient(180deg, #333538 0%, var(--ink-800) 60%, #191a1b 100%);
+  background: var(--ink-800);
   border-color: var(--ink-800);
   box-shadow:
     0 12px 24px -14px rgba(37, 38, 39, 0.75),
@@ -317,9 +308,11 @@ summary::marker {
 
 .panel__kicker {
   margin: 0 0 4px;
-  font-size: 10px;
+  font-family: var(--font-brand);
   font-weight: 700;
-  letter-spacing: 0.14em;
+  font-size: 10.5px;
+  line-height: 1.25;
+  letter-spacing: 0.12em;
   text-transform: uppercase;
   color: var(--blue-700);
 }
@@ -327,10 +320,10 @@ summary::marker {
 .panel__title {
   margin: 0;
   font-family: var(--font-display);
-  font-weight: 400;
-  font-size: 27px;
-  line-height: 1.05;
-  letter-spacing: -0.005em;
+  font-weight: 700;
+  font-size: 26px;
+  line-height: 1.2;
+  letter-spacing: -0.01em;
   color: var(--ink-800);
 }
 
@@ -369,10 +362,12 @@ summary::marker {
 }
 
 .section-head__kicker {
-  margin: 0 0 5px;
-  font-size: 10.5px;
+  margin: 0 0 6px;
+  font-family: var(--font-brand);
   font-weight: 700;
-  letter-spacing: 0.15em;
+  font-size: 11px;
+  line-height: 1.2;
+  letter-spacing: 0.12em;
   text-transform: uppercase;
   color: var(--blue-700);
 }
@@ -380,10 +375,10 @@ summary::marker {
 .section-head__title {
   margin: 0;
   font-family: var(--font-display);
-  font-weight: 400;
+  font-weight: 700;
   font-size: clamp(28px, 3vw, 38px);
-  line-height: 1.05;
-  letter-spacing: -0.008em;
+  line-height: 1.12;
+  letter-spacing: -0.015em;
   color: var(--ink-800);
 }
 
@@ -421,6 +416,14 @@ summary::marker {
   font-weight: 650;
 }
 
+code {
+  font-family: var(--font-mono);
+  font-size: 0.92em;
+  padding: 1px 5px;
+  border-radius: 6px;
+  background: rgba(37, 38, 39, 0.07);
+}
+
 .alert .btn {
   margin-left: auto;
   flex-shrink: 0;
@@ -452,10 +455,11 @@ summary::marker {
 }
 
 .field__label {
-  font-size: 12px;
-  font-weight: 650;
-  letter-spacing: 0.01em;
-  color: var(--ink-700);
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ink-600);
 }
 
 .field__label-row {
@@ -558,14 +562,7 @@ summary::marker {
   display: block;
   height: 12px;
   border-radius: 6px;
-  background: linear-gradient(
-    100deg,
-    rgba(37, 38, 39, 0.07) 28%,
-    rgba(37, 38, 39, 0.13) 48%,
-    rgba(37, 38, 39, 0.07) 68%
-  );
-  background-size: 240% 100%;
-  animation: shimmer 1.5s linear infinite;
+  background: rgba(37, 38, 39, 0.09);
 }
 
 .skeleton--line {
@@ -590,15 +587,9 @@ summary::marker {
   border-radius: 12px;
 }
 
-/* Skeleton inside the dark sidebar needs light shimmer, not ink on ink. */
+/* Skeleton inside the dark sidebar needs a light fill, not ink on ink. */
 .sidebar .skeleton {
-  background: linear-gradient(
-    100deg,
-    rgba(255, 255, 255, 0.08) 28%,
-    rgba(255, 255, 255, 0.2) 48%,
-    rgba(255, 255, 255, 0.08) 68%
-  );
-  background-size: 240% 100%;
+  background: rgba(255, 255, 255, 0.12);
 }
 
 .sidebar .sidebar__run-skeleton {
@@ -632,9 +623,10 @@ summary::marker {
 .empty-state__title {
   margin: 0;
   font-family: var(--font-display);
-  font-weight: 400;
+  font-weight: 700;
   font-size: 28px;
-  line-height: 1.1;
+  line-height: 1.15;
+  letter-spacing: -0.01em;
   color: var(--ink-800);
 }
 

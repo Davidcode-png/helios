@@ -1,18 +1,5 @@
 .home {
   position: relative;
-  isolation: isolate;
-}
-
-.home::before {
-  content: '';
-  position: absolute;
-  inset: -40px 0 auto 0;
-  z-index: -1;
-  height: 600px;
-  pointer-events: none;
-  background:
-    radial-gradient(760px 380px at 82% 0%, rgba(75, 136, 162, 0.16), transparent 65%),
-    radial-gradient(600px 320px at 4% 10%, rgba(187, 10, 33, 0.06), transparent 65%);
 }
 
 .home__composer {

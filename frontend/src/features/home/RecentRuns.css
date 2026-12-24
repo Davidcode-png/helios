@@ -29,7 +29,7 @@
 }
 
 .run-row:hover {
-  background: linear-gradient(90deg, rgba(247, 241, 243, 0.9), rgba(255, 255, 255, 0.4));
+  background: var(--paper-2);
 }
 
 .run-row__status {

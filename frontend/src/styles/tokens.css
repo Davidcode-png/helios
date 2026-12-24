@@ -60,10 +60,12 @@
   --shadow-md: 0 2px 4px rgba(37, 38, 39, 0.04), 0 18px 36px -22px rgba(37, 38, 39, 0.34);
   --shadow-lg: 0 4px 8px rgba(37, 38, 39, 0.04), 0 34px 70px -36px rgba(37, 38, 39, 0.42);
 
-  /* Typography */
-  --font-display: 'Instrument Serif', 'Iowan Old Style', Georgia, 'Times New Roman', serif;
-  --font-sans: 'Inter Variable', 'Inter', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
-  --font-mono: ui-monospace, 'SFMono-Regular', 'JetBrains Mono', 'Cascadia Code', Consolas, monospace;
+  /* Typography — Oxygen throughout (300 light, 400 regular, 700 bold). */
+  --font-display: 'Oxygen', 'Segoe UI', system-ui, -apple-system, sans-serif;
+  --font-brand: 'Oxygen', 'Segoe UI', system-ui, -apple-system, sans-serif;
+  --font-script: 'Oxygen', 'Segoe UI', system-ui, -apple-system, sans-serif;
+  --font-sans: 'Oxygen', 'Segoe UI', system-ui, -apple-system, sans-serif;
+  --font-mono: 'Oxygen', ui-monospace, 'SFMono-Regular', 'Cascadia Code', Consolas, monospace;
 
   /* Layout */
   --sidebar-width: 272px;
