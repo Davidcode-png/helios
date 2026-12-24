@@ -1,8 +1,8 @@
-"""SQLite storage for users, hashed magic links, hashed sessions and trial usage.
+"""Auth storage contract plus the SQLite fallback for local development and tests.
 
 Only SHA-256 digests of magic-link and session tokens are stored; raw tokens exist solely in the
-email link / response that delivers them. The database lives under ``<data_dir>/auth`` so tests
-and deployments can point it at an isolated directory.
+email link / response that delivers them. Production deployments can set ``DATABASE_URL`` to use
+the pooled Postgres/Neon implementation; otherwise the database lives under ``<data_dir>/auth``.
 """
 
 from __future__ import annotations
@@ -13,6 +13,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Protocol
 
 AUTH_DB_FILENAME = "auth.sqlite3"
 
@@ -76,6 +77,46 @@ class SessionRecord:
     expires_at: float
 
 
+class DuplicateUserError(Exception):
+    """Raised when a username is already taken by another account."""
+
+
+class AuthStoreProtocol(Protocol):
+    """Backend-agnostic contract implemented by the SQLite and Postgres stores."""
+
+    def find_user_by_username(self, username: str) -> UserRecord | None: ...
+
+    def create_user(self, username: str, email: str, created_utc: str) -> UserRecord: ...
+
+    def save_magic_link(
+        self,
+        *,
+        token_hash: str,
+        username: str,
+        email: str,
+        created_at: float,
+        expires_at: float,
+    ) -> None: ...
+
+    def consume_magic_link(self, token_hash: str, now: float) -> MagicLinkRecord | None: ...
+
+    def create_session(
+        self, *, token_hash: str, user_id: str, created_at: float, expires_at: float
+    ) -> None: ...
+
+    def get_session_with_user(
+        self, token_hash: str, now: float
+    ) -> tuple[SessionRecord, UserRecord] | None: ...
+
+    def delete_session(self, token_hash: str) -> None: ...
+
+    def delete_expired_sessions(self, now: float) -> None: ...
+
+    def trial_used(self, trial_key: str) -> int: ...
+
+    def consume_trial(self, trial_key: str, limit: int, updated_utc: str) -> tuple[bool, int]: ...
+
+
 def _user_from_row(row: sqlite3.Row) -> UserRecord:
     return UserRecord(
         id=str(row["id"]),
@@ -121,19 +162,22 @@ class AuthStore:
         return _user_from_row(row) if row is not None else None
 
     def create_user(self, username: str, email: str, created_utc: str) -> UserRecord:
-        """Insert a new verified account; raises ``sqlite3.IntegrityError`` if taken."""
+        """Insert a new verified account; raises ``DuplicateUserError`` if the username is taken."""
         record = UserRecord(
             id=uuid.uuid4().hex,
             username=username,
             email=email,
             created_utc=created_utc,
         )
-        with self._connect() as connection:
-            with connection:
-                connection.execute(
-                    "INSERT INTO users (id, username, email, created_utc) VALUES (?, ?, ?, ?)",
-                    (record.id, record.username, record.email, record.created_utc),
-                )
+        try:
+            with self._connect() as connection:
+                with connection:
+                    connection.execute(
+                        "INSERT INTO users (id, username, email, created_utc) VALUES (?, ?, ?, ?)",
+                        (record.id, record.username, record.email, record.created_utc),
+                    )
+        except sqlite3.IntegrityError as exc:
+            raise DuplicateUserError("username already exists") from exc
         return record
 
     # ------------------------------------------------------------- magic links
@@ -276,3 +320,15 @@ class AuthStore:
                     (trial_key, new_used, updated_utc),
                 )
         return True, new_used
+
+
+def create_auth_store(
+    auth_dir: Path | str, database_url: str = ""
+) -> AuthStoreProtocol:
+    """Build the Postgres store when ``DATABASE_URL`` is set, else the SQLite fallback."""
+    clean_url = (database_url or "").strip()
+    if clean_url:
+        from src.core.auth_postgres import PostgresAuthStore
+
+        return PostgresAuthStore(clean_url)
+    return AuthStore(auth_dir)

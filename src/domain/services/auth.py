@@ -11,7 +11,6 @@ import hashlib
 import logging
 import re
 import secrets
-import sqlite3
 import threading
 import time
 from collections import deque
@@ -20,7 +19,12 @@ from urllib.parse import quote
 
 from helios.brevo import BrevoClient, BrevoError, MagicLinkEmail
 from helios.cost import utc_now_iso
-from src.core.auth_storage import AuthStore, UserRecord
+from src.core.auth_storage import (
+    AuthStoreProtocol,
+    DuplicateUserError,
+    UserRecord,
+    create_auth_store,
+)
 from src.core.config import settings
 from src.domain.models.auth import (
     ANON_OWNER_PREFIX,
@@ -61,8 +65,8 @@ def _iso_utc(epoch: float) -> str:
 class AuthService:
     """Synchronous auth core used by the API routes and the investigation service."""
 
-    def __init__(self, store: AuthStore | None = None):
-        self.store = store or AuthStore(settings.auth_dir)
+    def __init__(self, store: AuthStoreProtocol | None = None):
+        self.store = store or create_auth_store(settings.auth_dir, settings.database_url)
         self._lock = threading.Lock()
         self._magic_link_requests: dict[str, deque[float]] = {}
 
@@ -226,7 +230,7 @@ class AuthService:
             raise UnauthorizedError(INVALID_LINK_MESSAGE)
         try:
             return self.store.create_user(username, email, utc_now_iso())
-        except sqlite3.IntegrityError:
+        except DuplicateUserError:
             # Another request created the username first; only honour it for the same email.
             raced = self.store.find_user_by_username(username)
             if raced is not None and raced.email.lower() == email.lower():

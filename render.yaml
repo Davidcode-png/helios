@@ -20,6 +20,8 @@ services:
         sync: false
       - key: BREVO_SENDER_NAME
         value: "Helios"
+      - key: DATABASE_URL
+        sync: false
       - key: HELIOS_FRONTEND_URL
         sync: false
       - key: BACKEND_CORS_ORIGINS

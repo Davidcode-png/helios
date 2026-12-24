@@ -429,13 +429,14 @@ Keys are checked before a worker slot is reserved: missing `ROBOFLOW_API_KEY` (a
 | `BREVO_API_KEY` | — | Brevo API key for magic-link emails (required for sign-in) |
 | `BREVO_SENDER_EMAIL` | — | verified Brevo sender address (required for sign-in) |
 | `BREVO_SENDER_NAME` | `Helios` | sender display name on sign-in emails |
+| `DATABASE_URL` | — | Postgres/Neon connection string; when set, auth data (users, magic links, sessions, trial counts) lives in Postgres, otherwise SQLite under `<data_dir>/auth` |
 | `HELIOS_FRONTEND_URL` | `http://localhost:5173` | public SPA origin used to build `${HELIOS_FRONTEND_URL}/auth/callback?token=...` |
 | `HELIOS_AUTH_TRIAL_RUNS` | `3` | free prompts allowed per anonymous visitor |
 | `HELIOS_AUTH_MAGIC_LINK_TTL_MINUTES` | `15` | magic-link lifetime in minutes |
 | `HELIOS_AUTH_SESSION_TTL_DAYS` | `30` | bearer session lifetime in days |
 | `HELIOS_AUTH_MAGIC_LINKS_PER_15MIN` | `5` | magic-link requests allowed per client per 15 minutes |
 | `BACKEND_CORS_ORIGINS` | `*` | comma-separated allowed browser origins |
-| `HELIOS_WEB_DATA_DIR` | `data/web` | run storage directory (also holds `auth/auth.sqlite3`) |
+| `HELIOS_WEB_DATA_DIR` | `data/web` | run storage directory (also holds `auth/auth.sqlite3` when `DATABASE_URL` is unset) |
 | `HELIOS_SAMPLES_DIR` | `assets/samples` | sample manifest and media directory |
 | `HELIOS_LEDGER` | `results/cost_ledger.jsonl` | shared cost ledger |
 | `HELIOS_WEB_MAX_UPLOAD_MB` | `40` | upload size cap |
@@ -457,10 +458,10 @@ Keys are checked before a worker slot is reserved: missing `ROBOFLOW_API_KEY` (a
 - **3 free prompts per anonymous visitor.** The browser generates a random visitor id in
   `localStorage` and sends it as `X-Helios-Visitor`. The server keys the allowance as
   `anon:<sha256(visitor_id)[:40]>`, falling back to `anon-ip:<sha256(client_key)[:40]>` when the
-  header is absent or malformed. Counts live in SQLite at `<data_dir>/auth/auth.sqlite3` and are
-  consumed atomically only after the run request is validated and written, so validation failures
-  do not burn a prompt. The 4th anonymous prompt returns `403` with the sign-in message. Signed-in
-  runs never consume the anonymous allowance.
+  header is absent or malformed. Counts live in Postgres when `DATABASE_URL` is set, otherwise in
+  SQLite at `<data_dir>/auth/auth.sqlite3`, and are consumed atomically only after the run request
+  is validated and written, so validation failures do not burn a prompt. The 4th anonymous prompt
+  returns `403` with the sign-in message. Signed-in runs never consume the anonymous allowance.
 - **Magic-link sign-in via Brevo.** A username is 3–32 characters matching
   `[A-Za-z0-9][A-Za-z0-9_.-]{2,31}`; email is validated and lowercased. A new username, or an
   existing username with the same email, gets a single-use link through Brevo
@@ -472,9 +473,18 @@ Keys are checked before a worker slot is reserved: missing `ROBOFLOW_API_KEY` (a
   (never a `GET`), so mail scanners that prefetch URLs cannot consume links. Requests are limited to
   5 per 15 minutes per client (`429`); missing Brevo configuration or a Brevo failure returns `503`.
 - **Sessions.** Verification returns a 32-byte `secrets.token_urlsafe(32)` bearer token once;
-  only its SHA-256 digest is stored in SQLite, with a 30-day TTL. The SPA keeps the token in
-  `localStorage` and sends `Authorization: Bearer <token>`; `401` clears it, `POST /auth/logout`
-  revokes it server-side, and raw session or magic-link tokens are never persisted server-side.
+  only its SHA-256 digest is stored in the auth database (Postgres or SQLite), with a 30-day TTL.
+  The SPA keeps the token in `localStorage` and sends `Authorization: Bearer <token>`; `401`
+  clears it, `POST /auth/logout` revokes it server-side, and raw session or magic-link tokens are
+  never persisted server-side.
+- **Auth storage backend.** With `DATABASE_URL` unset, auth data uses the SQLite fallback above
+  (default for local development and tests). With `DATABASE_URL` set to a Postgres/Neon URL, the
+  same `AuthStore` contract is served by a pooled `psycopg` store (`psycopg[binary,pool]`) that
+  creates its schema idempotently on startup, enforces case-insensitive usernames, and uses single
+  atomic statements for magic-link consumption and trial consumption (`UPDATE ... RETURNING` and
+  `INSERT ... ON CONFLICT ... WHERE used < limit RETURNING`). `postgres://` URLs are normalized to
+  `postgresql://`, and `sslmode=require` is added when no `sslmode` is present. Connection strings
+  are never logged.
 - **Signed-in runs bring their own Roboflow key.** Signed-in run creation must send
   `X-Roboflow-Key` (8–200 printable ASCII characters); missing or malformed values return `422`.
   Signed-in runs use only that key for Roboflow — there is no server-key fallback — while the
@@ -496,15 +506,23 @@ Keys are checked before a worker slot is reserved: missing `ROBOFLOW_API_KEY` (a
 `pip install uv && uv sync --frozen --no-dev`, start command
 `uv run --no-dev helios-web --host 0.0.0.0 --port $PORT`, health check `/api/v1/health`, Python
 3.11.3, and `ROBOFLOW_API_KEY`, `GEMINI_API_KEY`, `BREVO_API_KEY`, `BREVO_SENDER_EMAIL`,
-`HELIOS_FRONTEND_URL`, `BACKEND_CORS_ORIGINS` marked `sync: false` (set them in the Render
-dashboard). Set `HELIOS_FRONTEND_URL` to the deployed Vercel origin so emailed links land on the
-SPA callback route. PyAV ships its own FFmpeg libraries, so no system packages or Dockerfile are
-needed. On the free plan the filesystem is ephemeral: run history, the ledger **and the auth SQLite
-database (users, sessions, magic links and trial counts)** reset on redeploy or instance restart,
-and each instance keeps its own in-memory rate limits. For durable accounts on Render, attach a
-persistent disk and point `HELIOS_WEB_DATA_DIR` at it (or move auth to an external database). Point
-the Vercel frontend at the Render URL (`VITE_API_BASE_URL=https://<render-service>.onrender.com/api/v1`)
-and set `BACKEND_CORS_ORIGINS` on Render to the Vercel origin(s) instead of `*`.
+`DATABASE_URL`, `HELIOS_FRONTEND_URL`, `BACKEND_CORS_ORIGINS` marked `sync: false` (set them in the
+Render dashboard). Set `HELIOS_FRONTEND_URL` to the deployed Vercel origin so emailed links land on
+the SPA callback route. PyAV ships its own FFmpeg libraries, so no system packages or Dockerfile are
+needed.
+
+**Neon Postgres for durable auth.** Create a Neon project and copy the **pooled** connection string
+(host ending in `-pooler`, with `sslmode=require`) into Render's `DATABASE_URL`. On startup the API
+connects through `psycopg`'s connection pool, creates `users`, `magic_links`, `sessions` and
+`trial_usage` if missing, and keeps sign-in accounts, hashed sessions, magic links and trial counts
+across Render restarts and redeploys. Leave `DATABASE_URL` empty locally or in tests to keep the
+SQLite fallback. Only auth data moves to Neon: run history, uploads, sampled frames, source video
+and the cost ledger still live on Render's local filesystem, so on the free plan they reset on
+redeploy or instance restart; Render also sleeps after inactivity and worker daemon threads die on
+restart. Migrating runs/media to object storage is a separate step. Rate limits are still in-memory
+per instance. Point the Vercel frontend at the Render URL
+(`VITE_API_BASE_URL=https://<render-service>.onrender.com/api/v1`) and set `BACKEND_CORS_ORIGINS` on
+Render to the Vercel origin(s) instead of `*`.
 
 Live smoke test (real keys, 2026-12-23, via `helios-web` on localhost):
 
@@ -605,8 +623,10 @@ posters/videos and owner-scoped frame JPEGs/source video) are resolved against t
 derived from `VITE_API_BASE_URL`; sample media loads directly, while investigation media is fetched
 with `Authorization` and `X-Helios-Visitor` headers as blobs (the API's `allow_headers=["*"]` CORS
 policy permits those preflight headers and stays credential-free). Note that Render's free tier
-sleeps after inactivity, so the first request from a cold frontend can take a little while, and
-its ephemeral disk resets the SQLite auth database on restart (see the Render section above).
+sleeps after inactivity, so the first request from a cold frontend can take a little while. Auth
+data survives restarts only when `DATABASE_URL` points at Neon; without it, Render's ephemeral disk
+resets the SQLite auth database, and runs/media always reset on restart (see the Render section
+above).
 
 ## Modal path (paused: payment method required)
 
@@ -724,7 +744,8 @@ Helios/
 │   │   ├── settings.py    # Pydantic BaseSettings (env vars + repo-root .env)
 │   │   ├── config.py      # cached settings singleton + API_PREFIX
 │   │   ├── lifespan.py    # startup/shutdown hooks
-│   │   ├── auth_storage.py # SQLite auth store: users, magic links, sessions, trial usage
+│   │   ├── auth_storage.py # auth store contract + SQLite fallback: users, magic links, sessions, trial usage
+│   │   ├── auth_postgres.py # pooled Postgres/Neon auth store selected by DATABASE_URL
 │   │   └── storage.py     # run directory layout, atomic JSON/frame storage, media types
 │   └── domain/
 │       ├── api/           # thin route modules: health, samples, investigations, auth, router, deps, errors
@@ -753,7 +774,7 @@ Helios/
 │   ├── common.py          # pinned VLM, GPU, volumes, vllm_image
 │   ├── smoke.py           # GPU smoke test and microbenchmark (modal run)
 │   └── vllm_server.py     # OpenAI-compatible vLLM endpoint (modal deploy)
-├── tests/                 # pytest suite (no network, no GPU needed; incl. test_web.py, test_investigate.py, test_auth.py, test_brevo.py)
+├── tests/                 # pytest suite (no network, no GPU needed; incl. test_web.py, test_investigate.py, test_auth.py, test_auth_postgres.py, test_brevo.py)
 ├── results/               # cost_ledger.jsonl + run artifacts (git-ignored)
 ├── data/                  # datasets, videos, frames, web runs (git-ignored)
 └── configs/

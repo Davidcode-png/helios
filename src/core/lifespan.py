@@ -27,9 +27,10 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         # Storage failures surface per request as failed runs; health should still answer.
         logger.exception("could not create run storage directory %s", runs_dir)
     logger.info(
-        "Helios API ready: data_dir=%s samples_dir=%s live=%s api_prefix=%s",
+        "Helios API ready: data_dir=%s samples_dir=%s auth_store=%s live=%s api_prefix=%s",
         settings.data_dir,
         settings.samples_dir,
+        settings.auth_backend,
         bool(settings.ROBOFLOW_API_KEY.strip() and settings.GEMINI_API_KEY.strip()),
         API_PREFIX,
     )

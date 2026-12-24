@@ -33,6 +33,8 @@ class Settings(BaseSettings):
     BREVO_SENDER_EMAIL: str = ""
     BREVO_SENDER_NAME: str = "Helios"
 
+    DATABASE_URL: str = ""
+
     BACKEND_CORS_ORIGINS: str = "*"
     HELIOS_FRONTEND_URL: str = "http://localhost:5173"
     HELIOS_AUTH_TRIAL_RUNS: int = 3
@@ -156,6 +158,21 @@ class Settings(BaseSettings):
     def auth_dir(self) -> Path:
         """Directory holding the SQLite auth database (users, sessions, magic links, trials)."""
         return self.data_dir / "auth"
+
+    @property
+    def database_url(self) -> str:
+        """Postgres/Neon connection string for durable auth data; empty selects SQLite."""
+        return self.DATABASE_URL.strip()
+
+    @property
+    def use_postgres(self) -> bool:
+        """Whether auth storage is backed by Postgres/Neon."""
+        return bool(self.database_url)
+
+    @property
+    def auth_backend(self) -> str:
+        """Short backend name suitable for logs and health output (never credentials)."""
+        return "postgres" if self.use_postgres else "sqlite"
 
     @property
     def frontend_url(self) -> str:

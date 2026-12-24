@@ -195,6 +195,7 @@ def workspace(tmp_path, monkeypatch):
         "BREVO_API_KEY": BREVO_KEY,
         "BREVO_SENDER_EMAIL": BREVO_SENDER,
         "BREVO_SENDER_NAME": "Helios",
+        "DATABASE_URL": "",
         "BACKEND_CORS_ORIGINS": "*",
         "HELIOS_FRONTEND_URL": "http://localhost:5173",
         "HELIOS_AUTH_TRIAL_RUNS": 3,
