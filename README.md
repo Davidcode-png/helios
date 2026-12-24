@@ -20,12 +20,11 @@ The current demo supports short video uploads (up to 90 seconds and 40 MB) and b
 
 | Area | What I used |
 | --- | --- |
-| Frontend | React 19, TypeScript, Vite 8, Oxygen, lucide-react |
-| Backend | Python 3.11, FastAPI, Uvicorn, Pydantic v2, httpx, PyAV, Pillow |
+| Frontend | React |
+| Backend |  FastAPI |
 | Vision model | Roboflow Serverless hosted VLM `qwen3vl-2b-instruct` |
 | Agent controller | Google Gemini API `gemini-3.5-flash-lite` (`thinkingLevel: minimal`) |
-| Auth | Brevo magic-link email, hashed Bearer sessions, Neon Postgres via `psycopg` (SQLite locally) |
-| Hosting | Vercel for the frontend, Render for the backend, Neon for auth data |
+| Hosting | Vercel, Render, Neon |
 | Costs | JSONL ledger and `helios-cost`, valued at provider list prices |
 | Tests and lint | pytest, ruff |
 
