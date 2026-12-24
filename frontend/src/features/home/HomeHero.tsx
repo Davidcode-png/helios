@@ -18,10 +18,6 @@ export function HomeHero({ health, healthLoading, healthError, onRetryHealth }: 
   return (
     <section className="hero" aria-labelledby="hero-title">
       <div className="hero__copy">
-        <p className="hero__eyebrow">
-          <span className="hero__eyebrow-dot" aria-hidden="true" />
-          Evidence-grounded video QA
-        </p>
         <h1 className="hero__title" id="hero-title">
           Ask the video<span className="hero__title-dot">.</span>
           <span className="hero__title-accent">See the evidence.</span>

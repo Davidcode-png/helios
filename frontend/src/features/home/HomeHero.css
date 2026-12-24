@@ -11,33 +11,6 @@
   min-width: 0;
 }
 
-.hero__eyebrow {
-  display: inline-flex;
-  align-items: center;
-  gap: 9px;
-  margin: 0 0 18px;
-  padding: 8px 14px 8px 12px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.78);
-  border: 1px solid var(--line);
-  box-shadow: var(--shadow-sm);
-  font-family: var(--font-brand);
-  font-weight: 700;
-  font-size: 11px;
-  line-height: 1.2;
-  letter-spacing: 0.11em;
-  text-transform: uppercase;
-  color: var(--ink-600);
-}
-
-.hero__eyebrow-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--color-crimson);
-  box-shadow: 0 0 0 4px rgba(187, 10, 33, 0.12);
-}
-
 .hero__title {
   margin: 0;
   font-family: var(--font-display);
@@ -256,11 +229,6 @@
 }
 
 @media (max-width: 640px) {
-  .hero__eyebrow {
-    margin-bottom: 16px;
-    font-size: 10.5px;
-  }
-
   .hero__lede {
     margin-top: 18px;
   }
