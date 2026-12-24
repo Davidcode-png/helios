@@ -87,22 +87,15 @@
   font-weight: 650;
   color: var(--color-paper);
   background: var(--color-crimson);
-  box-shadow:
-    0 12px 26px -12px rgba(187, 10, 33, 0.85),
-    inset 0 1px 0 rgba(255, 255, 255, 0.18);
   cursor: pointer;
   transition:
     transform 0.18s ease,
-    box-shadow 0.18s ease,
     filter 0.18s ease;
 }
 
 .sidebar__new:hover {
   transform: translateY(-1px);
   filter: brightness(1.06);
-  box-shadow:
-    0 16px 30px -12px rgba(187, 10, 33, 0.9),
-    inset 0 1px 0 rgba(255, 255, 255, 0.2);
 }
 
 .sidebar__new:active {
