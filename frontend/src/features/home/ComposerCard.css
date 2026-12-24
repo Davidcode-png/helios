@@ -53,9 +53,8 @@
 .composer__trial {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
   margin: 10px 0 0;
-  padding: 4px 10px 4px 8px;
+  padding: 4px 10px;
   border: 1px solid rgba(75, 136, 162, 0.28);
   border-radius: 999px;
   background: var(--blue-050);
@@ -65,19 +64,10 @@
   line-height: 1.35;
 }
 
-.composer__trial svg {
-  flex-shrink: 0;
-  color: var(--blue-600);
-}
-
 .composer__trial--empty {
   border-color: rgba(187, 10, 33, 0.24);
   background: var(--crimson-050);
   color: var(--crimson-700);
-}
-
-.composer__trial--empty svg {
-  color: var(--color-crimson);
 }
 
 .composer__tabs {

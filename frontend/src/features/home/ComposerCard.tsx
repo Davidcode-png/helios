@@ -12,7 +12,6 @@ import {
   RotateCcw,
   ShieldCheck,
   SlidersHorizontal,
-  Sparkles,
   UploadCloud,
   type LucideIcon,
 } from 'lucide-react'
@@ -371,7 +370,6 @@ export function ComposerCard({
           <h2 className="composer__title">What should Helios look into?</h2>
           {!authenticated && trial ? (
             <p className={`composer__trial ${trial.exhausted ? 'composer__trial--empty' : ''}`}>
-              <Sparkles size={13} aria-hidden="true" />
               <span>
                 {trial.exhausted
                   ? 'Free prompts used - sign in to continue'
