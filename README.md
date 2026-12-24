@@ -1,6 +1,6 @@
 # Helios
 
-**Check it out here:** [https://helios-6rur1xue8-ope18.vercel.app/](https://helios-6rur1xue8-ope18.vercel.app/)
+**Check it out here:** [https://helios-nu-one.vercel.app/](https://helios-nu-one.vercel.app/)
 
 This is my playground for experimenting with grounded video question answering and agentic tooling, using Gemini as the controller. I wanted to see whether letting a model decide what to inspect next leads to better, more auditable answers than simply sending a single storyboard to a vision model.
 
