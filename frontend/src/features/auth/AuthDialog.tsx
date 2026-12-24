@@ -87,7 +87,7 @@ function SignInForm({ magicLinkReady }: SignInFormProps) {
   return (
     <form className="auth-dialog__form" onSubmit={handleSubmit} noValidate>
       <p className="auth-dialog__lede">
-        Sign in with a username and email — we'll send a one-time sign-in link through Brevo. No password
+        Sign in with a username and email - we'll send a one-time sign-in link through Brevo. No password
         needed. New usernames are created on first sign-in.
       </p>
 

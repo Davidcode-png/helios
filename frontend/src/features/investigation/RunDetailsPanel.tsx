@@ -50,18 +50,18 @@ export function RunDetailsPanel({ run }: RunDetailsPanelProps) {
   const requestRows: DetailRow[] = [
     { label: 'Strategy', value: strategyLabel(run.strategy) },
     { label: 'Window', value: windowLabel },
-    { label: 'Frames requested', value: config.frames !== null && config.frames !== undefined ? String(config.frames) : '—' },
+    { label: 'Frames requested', value: config.frames !== null && config.frames !== undefined ? String(config.frames) : '-' },
     ...(isAgent
       ? [
           {
             label: 'Max steps',
-            value: config.max_steps !== null && config.max_steps !== undefined ? String(config.max_steps) : '—',
+            value: config.max_steps !== null && config.max_steps !== undefined ? String(config.max_steps) : '-',
           },
           { label: 'Thinking level', value: config.thinking_level ?? 'auto' },
         ]
       : []),
     { label: 'Created', value: formatDateTime(run.created_utc) },
-    { label: 'Finished', value: run.finished_utc ? formatDateTime(run.finished_utc) : '—' },
+    { label: 'Finished', value: run.finished_utc ? formatDateTime(run.finished_utc) : '-' },
     { label: 'Wall time', value: formatDuration(run.wall_s) },
   ]
 
@@ -91,8 +91,8 @@ export function RunDetailsPanel({ run }: RunDetailsPanelProps) {
     : []
 
   const modelRows: DetailRow[] = [
-    { label: 'Vision model', value: config.vlm_model ?? '—', mono: true },
-    ...(isAgent ? [{ label: 'Controller', value: config.controller_model ?? '—', mono: true }] : []),
+    { label: 'Vision model', value: config.vlm_model ?? '-', mono: true },
+    ...(isAgent ? [{ label: 'Controller', value: config.controller_model ?? '-', mono: true }] : []),
     ...(config.max_new_tokens !== null && config.max_new_tokens !== undefined
       ? [{ label: 'Max new tokens', value: String(config.max_new_tokens) }]
       : []),
@@ -108,7 +108,7 @@ export function RunDetailsPanel({ run }: RunDetailsPanelProps) {
           ? [{ label: 'Target frames', value: String(sampling.n_frames_target) }]
           : []),
         ...(sampling.sample_fps !== undefined
-          ? [{ label: 'Sample fps', value: optionalNumber(sampling.sample_fps, (value) => value.toFixed(2)) ?? '—' }]
+          ? [{ label: 'Sample fps', value: optionalNumber(sampling.sample_fps, (value) => value.toFixed(2)) ?? '-' }]
           : []),
         ...(sampling.window_s !== undefined
           ? [{ label: 'Window', value: `${sampling.window_s.toFixed(2)} s` }]

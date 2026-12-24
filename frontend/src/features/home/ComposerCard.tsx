@@ -188,7 +188,7 @@ export function ComposerCard({
 
   const targetLabel =
     source === 'sample' ? activeSample?.filename ?? 'No sample selected' : file?.name ?? 'No video selected'
-  const summaryParts: string[] = [`${summaryFrames ?? '—'} ${summaryFrames === 1 ? 'frame' : 'frames'}`, STRATEGIES[strategy].label]
+  const summaryParts: string[] = [`${summaryFrames ?? '-'} ${summaryFrames === 1 ? 'frame' : 'frames'}`, STRATEGIES[strategy].label]
   if (strategy === 'agent' && maxStepsInput.trim()) summaryParts.push(`up to ${maxStepsInput.trim()} steps`)
 
   const handleFileChosen = (next: File | null) => {
@@ -374,7 +374,7 @@ export function ComposerCard({
               <Sparkles size={13} aria-hidden="true" />
               <span>
                 {trial.exhausted
-                  ? 'Free prompts used — sign in to continue'
+                  ? 'Free prompts used - sign in to continue'
                   : `${trial.remaining} of ${trial.limit} free prompt${trial.limit === 1 ? '' : 's'} left`}
               </span>
             </p>
@@ -661,8 +661,8 @@ export function ComposerCard({
           <p className="composer__secure">
             <ShieldCheck size={13} aria-hidden="true" />
             {authenticated
-              ? 'Your Roboflow key stays in memory for this run — never saved with a run or in logs.'
-              : 'Free trial runs use the server keys — nothing secret is stored with a run.'}
+              ? 'Your Roboflow key stays in memory for this run - never saved with a run or in logs.'
+              : 'Free trial runs use the server keys - nothing secret is stored with a run.'}
           </p>
         </div>
         <button

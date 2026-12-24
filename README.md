@@ -1,4 +1,4 @@
-# Helios — Evidence-Grounded VideoQA Agent
+# Helios - Evidence-Grounded VideoQA Agent
 
 **Live demo:** [https://helios-nu-one.vercel.app/](https://helios-nu-one.vercel.app/)
 
@@ -10,8 +10,8 @@ controller trace and imputed cost breakdown.
 
 1. Upload a short video (≤ 90 s, ≤ 40 MB) or pick a bundled sample.
 2. The backend samples up to 16 frames with PyAV and runs one of two strategies:
-   - **`one_shot`** — sends a labelled storyboard to the vision model for an answer.
-   - **`agent`** — a Gemini controller selects tools (`look`, `storyboard`, `scan`) over frames and
+   - **`one_shot`** - sends a labelled storyboard to the vision model for an answer.
+   - **`agent`** - a Gemini controller selects tools (`look`, `storyboard`, `scan`) over frames and
      stops with a grounded final answer.
 3. Watch live progress, then inspect frames, source video, evidence, trace and cost.
 

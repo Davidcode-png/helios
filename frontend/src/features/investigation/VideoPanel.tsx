@@ -206,7 +206,7 @@ export function VideoPanel({ run, focusRequest }: VideoPanelProps) {
           <div>
             <dt>Resolution</dt>
             <dd>
-              {video.width && video.height ? `${video.width}×${video.height}` : '—'}
+              {video.width && video.height ? `${video.width}×${video.height}` : '-'}
             </dd>
           </div>
           <div>

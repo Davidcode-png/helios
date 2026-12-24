@@ -73,7 +73,7 @@ function TraceStepCard({ step }: { step: ControllerStep }) {
         {isFinal ? (
           <div className="trace-step__final">
             <span className="trace-step__label">Final answer</span>
-            <p className="trace-step__final-answer">{step.answer || '—'}</p>
+            <p className="trace-step__final-answer">{step.answer || '-'}</p>
           </div>
         ) : (
           <>
@@ -154,7 +154,7 @@ export function TracePanel({ controller }: TracePanelProps) {
           <dt>Steps</dt>
           <dd>
             {controller.n_steps ?? steps.length}
-            <span className="trace__stat-muted"> / {controller.max_steps ?? '—'}</span>
+            <span className="trace__stat-muted"> / {controller.max_steps ?? '-'}</span>
           </dd>
         </div>
         <div className="trace__stat">

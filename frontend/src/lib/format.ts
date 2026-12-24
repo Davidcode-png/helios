@@ -15,7 +15,7 @@ const DATE_TIME = new Intl.DateTimeFormat('en-US', {
 
 /** Imputed USD with enough decimals that sub-cent runs stay readable. */
 export function formatUsd(value: number | null | undefined): string {
-  if (value === null || value === undefined || !Number.isFinite(value)) return '—'
+  if (value === null || value === undefined || !Number.isFinite(value)) return '-'
   if (value === 0) return '$0.00'
   const absolute = Math.abs(value)
   const decimals = absolute >= 1 ? 2 : absolute >= 0.01 ? 4 : 6
@@ -23,7 +23,7 @@ export function formatUsd(value: number | null | undefined): string {
 }
 
 export function formatCredits(value: number | null | undefined): string {
-  if (value === null || value === undefined || !Number.isFinite(value)) return '—'
+  if (value === null || value === undefined || !Number.isFinite(value)) return '-'
   if (value === 0) return '0'
   const absolute = Math.abs(value)
   const decimals = absolute >= 1 ? 2 : absolute >= 0.01 ? 4 : 6
@@ -31,7 +31,7 @@ export function formatCredits(value: number | null | undefined): string {
 }
 
 export function formatBytes(bytes: number | null | undefined): string {
-  if (bytes === null || bytes === undefined || !Number.isFinite(bytes) || bytes < 0) return '—'
+  if (bytes === null || bytes === undefined || !Number.isFinite(bytes) || bytes < 0) return '-'
   if (bytes === 0) return '0 B'
   const units = ['B', 'KB', 'MB', 'GB']
   const exponent = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1)
@@ -42,7 +42,7 @@ export function formatBytes(bytes: number | null | undefined): string {
 
 /** Wall time for humans: "0.38 s", "14.3 s", "2m 05s". */
 export function formatDuration(seconds: number | null | undefined): string {
-  if (seconds === null || seconds === undefined || !Number.isFinite(seconds)) return '—'
+  if (seconds === null || seconds === undefined || !Number.isFinite(seconds)) return '-'
   const value = Math.max(0, seconds)
   if (value >= 60) {
     const minutes = Math.floor(value / 60)
@@ -68,7 +68,7 @@ export function formatTimecode(seconds: number): string {
 
 /** Compact clock for thumbnails and badges: `0:05.7`. */
 export function formatClock(seconds: number | null | undefined): string {
-  if (seconds === null || seconds === undefined || !Number.isFinite(seconds)) return '—'
+  if (seconds === null || seconds === undefined || !Number.isFinite(seconds)) return '-'
   const value = Math.max(0, seconds)
   const minutes = Math.floor(value / 60)
   const rest = (value - minutes * 60).toFixed(1).padStart(4, '0')
@@ -76,7 +76,7 @@ export function formatClock(seconds: number | null | undefined): string {
 }
 
 export function formatNumber(value: number | null | undefined): string {
-  if (value === null || value === undefined || !Number.isFinite(value)) return '—'
+  if (value === null || value === undefined || !Number.isFinite(value)) return '-'
   return NUMBER_FORMAT.format(Math.round(value))
 }
 
@@ -93,7 +93,7 @@ function parseDate(iso: string | null | undefined): Date | null {
 
 export function formatRelativeTime(iso: string | null | undefined): string {
   const date = parseDate(iso)
-  if (!date) return '—'
+  if (!date) return '-'
   const diffMs = Date.now() - date.getTime()
   if (diffMs < 45_000) return 'just now'
   const minutes = Math.floor(diffMs / 60_000)
@@ -107,7 +107,7 @@ export function formatRelativeTime(iso: string | null | undefined): string {
 
 export function formatDateTime(iso: string | null | undefined): string {
   const date = parseDate(iso)
-  return date ? DATE_TIME.format(date) : '—'
+  return date ? DATE_TIME.format(date) : '-'
 }
 
 export function clamp(value: number, min: number, max: number): number {

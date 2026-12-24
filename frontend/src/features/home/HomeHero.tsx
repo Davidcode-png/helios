@@ -23,7 +23,7 @@ export function HomeHero({ health, healthLoading, healthError, onRetryHealth }: 
           <span className="hero__title-accent">See the evidence.</span>
         </h1>
         <p className="hero__lede">
-          Helios samples frames, investigates them with vision tools, and hands back an answer you can audit — every
+          Helios samples frames, investigates them with vision tools, and hands back an answer you can audit - every
           observation, controller step, token and dollar on the record.
         </p>
 
@@ -105,7 +105,7 @@ export function HomeHero({ health, healthLoading, healthError, onRetryHealth }: 
             <div>
               <h3>Investigate</h3>
               <p>
-                An agent controller picks frames and calls look, scan or storyboard tools — or one-shot reads them all
+                An agent controller picks frames and calls look, scan or storyboard tools - or one-shot reads them all
                 in a single pass.
               </p>
             </div>

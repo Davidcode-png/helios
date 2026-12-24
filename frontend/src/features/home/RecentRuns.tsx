@@ -39,9 +39,9 @@ function RunRow({ run }: RunRowProps) {
           ) : null}
         </span>
         <span className="run-row__stats">
-          <span className="run-row__cost">{run.status === 'done' ? formatUsd(run.usd) : '—'}</span>
+          <span className="run-row__cost">{run.status === 'done' ? formatUsd(run.usd) : '-'}</span>
           <span className="run-row__wall">
-            {run.wall_s !== null ? `${formatDuration(run.wall_s)} wall` : '—'}
+            {run.wall_s !== null ? `${formatDuration(run.wall_s)} wall` : '-'}
           </span>
         </span>
         <ChevronRight size={18} className="run-row__chevron" aria-hidden="true" />
@@ -96,7 +96,7 @@ export function RecentRuns({ runs, loading, error, onRetry }: RecentRunsProps) {
         <EmptyState
           icon={History}
           title="No investigations yet"
-          description="Run one of the sample clips above or upload your own video. Finished runs — with every observation, trace step and cost line — will show up here."
+          description="Run one of the sample clips above or upload your own video. Finished runs - with every observation, trace step and cost line - will show up here."
         />
       </div>
     )
