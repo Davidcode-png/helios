@@ -8,7 +8,7 @@ So Helios takes a short video, samples frames, and either sends a labelled story
 
 ## Image Demo
 
-![Helios agent run showing the answer, sampled frames and evidence](assets/readme/agent-answer.png)
+![Helios agent run showing the answer, sampled frames and evidence](assets/readme/agent-practice.png)
 
 ![Helios agent run showing the storyboard observation and cost estimate](assets/readme/agent-evidence-cost.png)
 
