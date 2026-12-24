@@ -17,8 +17,8 @@ So Helios takes a short video, samples frames, and either sends a labelled story
 - Whether an agentic loop actually improves video QA accuracy over a one-shot baseline.
 - How to make answers grounded in visible evidence instead of model guesswork.
 - Running the whole loop on free or cheap hosted models without a local GPU.
-- Keeping costs visible per run so experiments stay within a tiny budget.
-- Turning the investigation trace into something you can actually inspect in a web UI.
+- Keeping costs visible per run so experiments stay within a tiny budget. FREE!
+
 
 The current demo supports short video uploads (up to 90 seconds and 40 MB) and bundled sample clips. Anonymous visitors get 3 free prompts; after that you can sign in with a magic link and bring your own Roboflow API key.
 
