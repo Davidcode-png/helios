@@ -6,6 +6,12 @@ This is my playground for experimenting with grounded video question answering a
 
 So Helios takes a short video, samples frames, and either sends a labelled storyboard to a hosted VLM (`one_shot`) or lets a Gemini controller call vision tools (`look`, `storyboard`, `scan`) over several steps before answering (`agent`). Every run keeps the receipts: sampled frames, tool observations, controller trace, token usage and imputed cost.
 
+## What it looks like
+
+![Helios agent run showing the answer, sampled frames and evidence](assets/readme/agent-answer.png)
+
+![Helios agent run showing the storyboard observation and cost estimate](assets/readme/agent-evidence-cost.png)
+
 ## What I'm experimenting with
 
 - Whether an agentic loop actually improves video QA accuracy over a one-shot baseline.
