@@ -31,7 +31,7 @@ The current demo supports short video uploads (up to 90 seconds and 40 MB) and b
 | Vision model | Roboflow Serverless hosted VLM `qwen3vl-2b-instruct` |
 | Agent controller | Google Gemini API `gemini-3.5-flash-lite` (`thinkingLevel: minimal`) |
 | Hosting | Vercel, Render, Neon |
-| Costs | JSONL ledger and `helios-cost`, valued at provider list prices |
+<!-- | Costs | JSONL ledger and `helios-cost`, valued at provider list prices | -->
 | Tests and lint | pytest, ruff |
 
 There is also an optional self-hosted path in `modal_app/` pinning `cyankiwi/Qwen3-VL-8B-Instruct-AWQ-4bit` on a Modal L4 with vLLM 0.21.0, currently paused while Modal billing is unavailable.
