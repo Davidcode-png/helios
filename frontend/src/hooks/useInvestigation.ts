@@ -16,10 +16,12 @@ export interface InvestigationResource {
 /**
  * Load a run and keep polling every ~900 ms while it is queued or running.
  * `onSettled` fires once when the run reaches done/failed so callers can refresh history/health.
+ * `identityKey` changes on sign-in/out so an owned run reloads for the new caller.
  */
 export function useInvestigation(
   runId: string,
   onSettled?: (detail: InvestigationDetail) => void,
+  identityKey = 'anon',
 ): InvestigationResource {
   const [state, setState] = useState<Omit<InvestigationResource, 'retry'>>({
     data: null,
@@ -76,7 +78,7 @@ export function useInvestigation(
       controller.abort()
       if (timer !== undefined) window.clearTimeout(timer)
     }
-  }, [runId, reloadNonce])
+  }, [runId, reloadNonce, identityKey])
 
   const retry = useCallback(() => setReloadNonce((value) => value + 1), [])
   return { ...state, retry }

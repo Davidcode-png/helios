@@ -1,8 +1,9 @@
-export type Route = { name: 'home' } | { name: 'run'; runId: string }
+export type Route = { name: 'home' } | { name: 'run'; runId: string } | { name: 'authCallback' }
 
-/** Map a location pathname onto one of the two client-side routes. */
+/** Map a location pathname onto one of the client-side routes. */
 export function parseRoute(pathname: string): Route {
   const cleaned = pathname.replace(/\/+$/, '') || '/'
+  if (cleaned === '/auth/callback') return { name: 'authCallback' }
   const match = /^\/runs\/([^/]+)$/.exec(cleaned)
   if (!match) return { name: 'home' }
   try {

@@ -8,6 +8,7 @@ from helios import config
 from helios.cost import CostLedger
 from src.core.config import API_PREFIX, settings
 from src.domain.schemas.health import (
+    AuthStatus,
     BudgetStatus,
     HealthResponse,
     KeysStatus,
@@ -60,6 +61,7 @@ def _limits_info() -> LimitsInfo:
         max_steps=settings.max_steps,
         runs_per_hour=settings.runs_per_hour,
         max_concurrent=settings.max_concurrent,
+        trial_runs=settings.trial_runs,
     )
 
 
@@ -71,4 +73,8 @@ def get_health() -> HealthResponse:
         keys=keys,
         budget=_budget_status(),
         limits=_limits_info(),
+        auth=AuthStatus(
+            magic_link_ready=settings.magic_link_ready,
+            trial_runs=settings.trial_runs,
+        ),
     )

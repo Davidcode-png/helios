@@ -14,8 +14,24 @@ services:
         sync: false
       - key: GEMINI_API_KEY
         sync: false
+      - key: BREVO_API_KEY
+        sync: false
+      - key: BREVO_SENDER_EMAIL
+        sync: false
+      - key: BREVO_SENDER_NAME
+        value: "Helios"
+      - key: HELIOS_FRONTEND_URL
+        sync: false
       - key: BACKEND_CORS_ORIGINS
         sync: false
+      - key: HELIOS_AUTH_TRIAL_RUNS
+        value: "3"
+      - key: HELIOS_AUTH_MAGIC_LINK_TTL_MINUTES
+        value: "15"
+      - key: HELIOS_AUTH_SESSION_TTL_DAYS
+        value: "30"
+      - key: HELIOS_AUTH_MAGIC_LINKS_PER_15MIN
+        value: "5"
       - key: HELIOS_WEB_RUNS_PER_HOUR
         value: "20"
       - key: HELIOS_WEB_MAX_CONCURRENT

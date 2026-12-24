@@ -44,10 +44,18 @@ class LimitsInfo(BaseModel):
     max_steps: int
     runs_per_hour: int
     max_concurrent: int
+    trial_runs: int
+
+
+class AuthStatus(BaseModel):
+    """Auth readiness exposed without secrets: Brevo configured and free-prompt allowance."""
+
+    magic_link_ready: bool
+    trial_runs: int
 
 
 class HealthResponse(BaseModel):
-    """Readiness summary: key availability, ledger budget and enforced limits."""
+    """Readiness summary: key availability, ledger budget, limits and auth readiness."""
 
     status: Literal["ok"] = "ok"
     service: str = "helios"
@@ -55,9 +63,11 @@ class HealthResponse(BaseModel):
     keys: KeysStatus
     budget: BudgetStatus
     limits: LimitsInfo
+    auth: AuthStatus
 
 
 __all__ = [
+    "AuthStatus",
     "BudgetStatus",
     "HealthResponse",
     "KeysStatus",

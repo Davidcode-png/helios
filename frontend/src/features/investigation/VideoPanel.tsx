@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState, type SyntheticEvent } from 'react'
 import { Film, Info } from 'lucide-react'
-import { resolveAssetUrl } from '../../api/client'
 import type { FrameRef, InvestigationDetail } from '../../api/types'
 import { formatBytes, formatClock, nearestFrameIndex } from '../../lib/format'
 import { fileExtension } from '../home/upload'
 import type { FrameFocus } from './types'
+import { useProtectedAsset } from './useProtectedAsset'
 
 interface FrameThumbProps {
   frame: FrameRef
@@ -13,6 +13,7 @@ interface FrameThumbProps {
 }
 
 function FrameThumb({ frame, selected, onSelect }: FrameThumbProps) {
+  const { src } = useProtectedAsset(frame.image_url)
   const handleClick = () => onSelect(frame.index)
   return (
     <button
@@ -23,7 +24,11 @@ function FrameThumb({ frame, selected, onSelect }: FrameThumbProps) {
       title={frame.label}
     >
       <span className="frame-thumb__media">
-        <img className="frame-thumb__img" src={resolveAssetUrl(frame.image_url)} alt="" loading="lazy" />
+        {src ? (
+          <img className="frame-thumb__img" src={src} alt="" />
+        ) : (
+          <span className="frame-thumb__pending" aria-hidden="true" />
+        )}
         <span className="frame-thumb__badge">F{frame.index}</span>
       </span>
       <span className="frame-thumb__time">{formatClock(frame.timestamp_s)}</span>
@@ -39,16 +44,19 @@ interface VideoPanelProps {
 /**
  * Source player plus the sampled-frame filmstrip. Clicking a thumbnail (or a frame chip elsewhere on
  * the page, via `focusRequest`) seeks the video; while playing, the highlighted frame follows the
- * nearest sampled timestamp.
+ * nearest sampled timestamp. Frames and video are owner-scoped, so they load as authenticated blobs.
  */
 export function VideoPanel({ run, focusRequest }: VideoPanelProps) {
   const frames = run.frames
   const video = run.video
-  const videoUrl = run.video_url
   const isActive = run.status === 'queued' || run.status === 'running'
   const [selectedIndex, setSelectedIndex] = useState(frames[0]?.index ?? 0)
   const [playerFailed, setPlayerFailed] = useState(false)
   const videoRef = useRef<HTMLVideoElement>(null)
+  const playableVideoUrl = video?.browser_playable !== false ? run.video_url : null
+  const videoAsset = useProtectedAsset(playableVideoUrl)
+  const selectedFrame = frames.find((frame) => frame.index === selectedIndex) ?? frames[0] ?? null
+  const frameAsset = useProtectedAsset(selectedFrame?.image_url)
 
   useEffect(() => {
     setPlayerFailed(false)
@@ -92,14 +100,17 @@ export function VideoPanel({ run, focusRequest }: VideoPanelProps) {
 
   const handlePlayerError = () => setPlayerFailed(true)
 
-  const selectedFrame = frames.find((frame) => frame.index === selectedIndex) ?? frames[0] ?? null
-  const showPlayer = Boolean(videoUrl) && video?.browser_playable !== false && !playerFailed
+  const videoFailed = playerFailed || Boolean(videoAsset.error)
+  const showPlayer =
+    Boolean(run.video_url) && video?.browser_playable !== false && !videoFailed && Boolean(videoAsset.src)
   const extension = video ? fileExtension(video.filename) : ''
   const fallbackReason = playerFailed
     ? 'This browser could not play the clip inline.'
-    : video && !video.browser_playable
-      ? `The .${extension || 'video'} container doesn't play in most browsers.`
-      : ''
+    : videoAsset.error
+      ? 'The source video could not be loaded.'
+      : video && !video.browser_playable
+        ? `The .${extension || 'video'} container doesn't play in most browsers.`
+        : ''
 
   return (
     <section className="video-panel panel" id="video-panel" aria-labelledby="video-title">
@@ -118,29 +129,35 @@ export function VideoPanel({ run, focusRequest }: VideoPanelProps) {
       </header>
 
       <div className="video-panel__stage">
-        {showPlayer ? (
+        {showPlayer && videoAsset.src ? (
           <video
-            key={videoUrl ?? 'video'}
+            key={videoAsset.src}
             ref={videoRef}
             className="video-panel__video"
-            src={resolveAssetUrl(videoUrl)}
+            src={videoAsset.src}
             controls
             playsInline
             preload="metadata"
             onTimeUpdate={handleTimeUpdate}
             onError={handlePlayerError}
           />
-        ) : selectedFrame ? (
+        ) : selectedFrame && frameAsset.src ? (
           <img
-            key={selectedFrame.index}
+            key={`${selectedFrame.index}:${frameAsset.src}`}
             className="video-panel__fallback-img"
-            src={resolveAssetUrl(selectedFrame.image_url)}
+            src={frameAsset.src}
             alt={selectedFrame.label}
           />
         ) : (
           <div className="video-panel__placeholder">
             <Film size={26} aria-hidden="true" />
-            <span>{isActive ? 'Waiting for sampled frames…' : 'No video preview available'}</span>
+            <span>
+              {isActive
+                ? 'Waiting for sampled frames…'
+                : run.video_url
+                  ? 'Loading preview…'
+                  : 'No video preview available'}
+            </span>
           </div>
         )}
       </div>

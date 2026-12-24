@@ -7,13 +7,15 @@ it know when it has enough evidence to stop?*
 Working title: *Evidence-Grounded Video Question Answering through Autonomous Tool Selection and
 Iterative Temporal Investigation.*
 
-Status: **first vertical slice** — cost ledger, a working **Roboflow hosted-inference path** with
-the one-shot baseline, a working **agent loop** driven by a Google AI Studio **Gemini controller**,
-both evaluated on the synthetic smoke cases, a **FastAPI backend** for video investigations
-(uploads, bundled samples, polling, frames/video serving, cost ledger), a **React/Vite frontend**
-(`frontend/`, deployable to Vercel) with the workspace, upload/sample composer, live progress and
-evidence/trace/cost views, and a hardened **Modal GPU smoke test** that is currently paused because
-the Modal account has no accepted payment method.
+Status: **first vertical slice with hosted auth** — cost ledger, a working **Roboflow
+hosted-inference path** with the one-shot baseline, a working **agent loop** driven by a Google AI
+Studio **Gemini controller**, both evaluated on the synthetic smoke cases, a **FastAPI backend** for
+video investigations (uploads, bundled samples, polling, frames/video serving, cost ledger), a
+**React/Vite frontend** (`frontend/`, deployable to Vercel) with the workspace, upload/sample
+composer, live progress and evidence/trace/cost views, **magic-link sign-in via Brevo with 3 free
+prompts per visitor, per-user run isolation and bring-your-own Roboflow keys for signed-in runs**,
+and a hardened **Modal GPU smoke test** that is currently paused because the Modal account has no
+accepted payment method.
 
 ## Constraints this repo is designed around
 
@@ -39,6 +41,8 @@ uv sync                                              # Python 3.11 venv in .venv
 uv run pytest                                        # unit tests (no network, no GPU)
 echo "ROBOFLOW_API_KEY=..." > .env                  # git-ignored; or export ROBOFLOW_API_KEY
 echo "GEMINI_API_KEY=..." >> .env                   # Google AI Studio key for the agent controller
+echo "BREVO_API_KEY=..." >> .env                    # Brevo transactional email for magic-link sign-in
+echo "BREVO_SENDER_EMAIL=you@example.com" >> .env   # verified Brevo sender address
 uv run helios-bench                                  # Baseline A on the 7 synthetic cases (Roboflow)
 uv run helios-bench --strategy agent                 # agent loop: Gemini controller + Roboflow tools
 uv run helios-bench --case count_red_last            # one case only
@@ -323,16 +327,27 @@ console script (`src/helios/web_cli.py`) adds the repo root to `sys.path` and de
 | Method | Path | Purpose |
 | --- | --- | --- |
 | `GET` | `/api/v1` | service name, version, docs and health links |
-| `GET` | `/api/v1/health` | liveness/readiness: `live_ready`, key booleans (never values), ledger budget summary, server limits |
+| `GET` | `/api/v1/health` | liveness/readiness: `live_ready`, key booleans (never values), ledger budget summary, server limits, `auth: {magic_link_ready, trial_runs}` |
+| `GET` | `/api/v1/auth/session` | current principal (`authenticated`, `user`), free-prompt allowance, `magic_link_ready`, `roboflow_server_ready` |
+| `POST` | `/api/v1/auth/magic-link` | JSON `{username, email}`; emails a single-use sign-in link via Brevo, always returns generic `202` |
+| `POST` | `/api/v1/auth/verify` | JSON `{token}` from the magic link → `{token, expires_utc, user, trial}`; single-use |
+| `POST` | `/api/v1/auth/logout` | revokes the presented bearer session → `204` (idempotent) |
 | `GET` | `/api/v1/samples` | bundled sample clips with `poster_url`, `video_url`, `suggested_question`, `suggested_frames` |
 | `GET` | `/api/v1/samples/{sample_id}/poster` | sample poster JPEG |
 | `GET` | `/api/v1/samples/{sample_id}/video` | sample video (supports HTTP Range for `<video>`) |
 | `POST` | `/api/v1/investigations` | multipart upload (`video`, `question`, `strategy`, `frames`, `start_s`, `end_s`, `max_steps`, `thinking_level`) → `202` |
 | `POST` | `/api/v1/investigations/samples` | JSON body (see below) → `202` |
-| `GET` | `/api/v1/investigations?limit=20` | newest-first run summaries (`limit` 1–100) |
+| `GET` | `/api/v1/investigations?limit=20` | newest-first run summaries owned by the caller (`limit` 1–100) |
 | `GET` | `/api/v1/investigations/{run_id}` | full run detail: status/stage, config, video info, frame refs, answer, observations, controller trace, cost |
-| `GET` | `/api/v1/investigations/{run_id}/frames/{index}` | sampled frame JPEG |
-| `GET` | `/api/v1/investigations/{run_id}/video` | stored source video (Range supported) |
+| `GET` | `/api/v1/investigations/{run_id}/frames/{index}` | sampled frame JPEG (owner-scoped, `Cache-Control: private, max-age=3600`) |
+| `GET` | `/api/v1/investigations/{run_id}/video` | stored source video (owner-scoped, Range supported, `Cache-Control: private, max-age=300`) |
+
+Callers identify themselves with request headers: `X-Helios-Visitor` (a client-generated 16–64
+character `[A-Za-z0-9_-]` id) scopes anonymous trial prompts and anonymous runs;
+`Authorization: Bearer <session token>` from `POST /auth/verify` identifies a signed-in user; and
+signed-in run creation must also send the user's own `X-Roboflow-Key`. CORS stays credential-free
+(`allow_credentials=False`, no cookies) with `allow_headers=["*"]` so these headers pass preflight
+from the Vercel origin.
 
 `POST /api/v1/investigations/samples` accepts:
 
@@ -369,12 +384,14 @@ list):
 
 | Status | When |
 | --- | --- |
-| `404` | unknown sample id, unknown/malformed run id, missing frame or video |
+| `401` | invalid/expired bearer session, or invalid/expired/already-used magic-link token |
+| `403` | anonymous visitor used all 3 free prompts and must sign in |
+| `404` | unknown sample id, unknown/malformed run id, missing frame or video, or a run owned by someone else |
 | `413` | upload exceeds `max_upload_mb` |
 | `415` | extension not in the video allowlist (`.mp4 .m4v .mov .webm .mkv .avi .mpeg .mpg .ts .flv .wmv .3gp`) |
-| `422` | invalid form/JSON fields, empty question or file, unreadable video, longer than `max_video_seconds`, bad window |
-| `429` | per-client hourly run limit reached (`Retry-After: 60`) |
-| `503` | all worker slots busy (`Retry-After: 5`), provider keys missing, or sample media missing on disk |
+| `422` | invalid form/JSON fields, empty question or file, unreadable video, longer than `max_video_seconds`, bad window, or missing/invalid `X-Roboflow-Key` on a signed-in run |
+| `429` | per-client hourly run limit reached, or too many magic-link requests from one client (`Retry-After: 60`) |
+| `503` | all worker slots busy (`Retry-After: 5`), provider keys missing, sample media missing on disk, or email sign-in not configured/Brevo unavailable |
 
 ### Bundled samples
 
@@ -407,10 +424,18 @@ Keys are checked before a worker slot is reserved: missing `ROBOFLOW_API_KEY` (a
 
 | Environment variable | Default | Meaning |
 | --- | --- | --- |
-| `ROBOFLOW_API_KEY` | — | Roboflow Serverless key (required for live runs) |
-| `GEMINI_API_KEY` | — | Google AI Studio key (required for `strategy=agent`) |
+| `ROBOFLOW_API_KEY` | — | Roboflow Serverless key for anonymous trial runs (signed-in runs use the caller's `X-Roboflow-Key`) |
+| `GEMINI_API_KEY` | — | Google AI Studio key (required for `strategy=agent`, server-side for all runs) |
+| `BREVO_API_KEY` | — | Brevo API key for magic-link emails (required for sign-in) |
+| `BREVO_SENDER_EMAIL` | — | verified Brevo sender address (required for sign-in) |
+| `BREVO_SENDER_NAME` | `Helios` | sender display name on sign-in emails |
+| `HELIOS_FRONTEND_URL` | `http://localhost:5173` | public SPA origin used to build `${HELIOS_FRONTEND_URL}/auth/callback?token=...` |
+| `HELIOS_AUTH_TRIAL_RUNS` | `3` | free prompts allowed per anonymous visitor |
+| `HELIOS_AUTH_MAGIC_LINK_TTL_MINUTES` | `15` | magic-link lifetime in minutes |
+| `HELIOS_AUTH_SESSION_TTL_DAYS` | `30` | bearer session lifetime in days |
+| `HELIOS_AUTH_MAGIC_LINKS_PER_15MIN` | `5` | magic-link requests allowed per client per 15 minutes |
 | `BACKEND_CORS_ORIGINS` | `*` | comma-separated allowed browser origins |
-| `HELIOS_WEB_DATA_DIR` | `data/web` | run storage directory |
+| `HELIOS_WEB_DATA_DIR` | `data/web` | run storage directory (also holds `auth/auth.sqlite3`) |
 | `HELIOS_SAMPLES_DIR` | `assets/samples` | sample manifest and media directory |
 | `HELIOS_LEDGER` | `results/cost_ledger.jsonl` | shared cost ledger |
 | `HELIOS_WEB_MAX_UPLOAD_MB` | `40` | upload size cap |
@@ -427,15 +452,57 @@ Keys are checked before a worker slot is reserved: missing `ROBOFLOW_API_KEY` (a
 | `HELIOS_ROBOFLOW_MODEL` | `qwen3vl-2b-instruct` | hosted VLM override |
 | `HELIOS_GEMINI_MODEL` | `gemini-3.5-flash-lite` | controller model override |
 
+### Authentication, free prompts and ownership
+
+- **3 free prompts per anonymous visitor.** The browser generates a random visitor id in
+  `localStorage` and sends it as `X-Helios-Visitor`. The server keys the allowance as
+  `anon:<sha256(visitor_id)[:40]>`, falling back to `anon-ip:<sha256(client_key)[:40]>` when the
+  header is absent or malformed. Counts live in SQLite at `<data_dir>/auth/auth.sqlite3` and are
+  consumed atomically only after the run request is validated and written, so validation failures
+  do not burn a prompt. The 4th anonymous prompt returns `403` with the sign-in message. Signed-in
+  runs never consume the anonymous allowance.
+- **Magic-link sign-in via Brevo.** A username is 3–32 characters matching
+  `[A-Za-z0-9][A-Za-z0-9_.-]{2,31}`; email is validated and lowercased. A new username, or an
+  existing username with the same email, gets a single-use link through Brevo
+  (`POST https://api.brevo.com/v3/smtp/email`). An existing username paired with a different email
+  is silently ignored, and `POST /auth/magic-link` always returns the same generic `202` so it
+  cannot be used to enumerate accounts. The link points to
+  `${HELIOS_FRONTEND_URL}/auth/callback?token=...`, expires after 15 minutes, and a newer pending
+  link supersedes an older one. Verification is `POST /auth/verify` with the token in a JSON body
+  (never a `GET`), so mail scanners that prefetch URLs cannot consume links. Requests are limited to
+  5 per 15 minutes per client (`429`); missing Brevo configuration or a Brevo failure returns `503`.
+- **Sessions.** Verification returns a 32-byte `secrets.token_urlsafe(32)` bearer token once;
+  only its SHA-256 digest is stored in SQLite, with a 30-day TTL. The SPA keeps the token in
+  `localStorage` and sends `Authorization: Bearer <token>`; `401` clears it, `POST /auth/logout`
+  revokes it server-side, and raw session or magic-link tokens are never persisted server-side.
+- **Signed-in runs bring their own Roboflow key.** Signed-in run creation must send
+  `X-Roboflow-Key` (8–200 printable ASCII characters); missing or malformed values return `422`.
+  Signed-in runs use only that key for Roboflow — there is no server-key fallback — while the
+  Gemini controller key stays server-side. The frontend holds the key only in React memory (never
+  `localStorage`/cookies, cleared on logout/session expiry), sends it only over HTTPS when creating
+  a run, and the backend passes it to the worker in memory. It is never written to `meta.json`,
+  `status.json`, `result.json`, logs or API responses; error messages, log lines and persisted
+  status errors are defensively scrubbed as well.
+- **Owner-scoped runs, public samples.** Each run's `meta.json` records
+  `"owner": "user:<user_id>"` or `"owner": "anon:<hash>"`. List, detail, frame and video routes
+  only serve the caller's own runs and return `404` to everyone else; legacy runs without an owner
+  are hidden from all callers. Bundled `/api/v1/samples` media stays public. Investigation frames
+  and source video are fetched with auth headers as blob object URLs by the frontend (no media
+  tokens in URLs) and carry private cache headers.
+
 ### Deploying on Render (backend)
 
 `render.yaml` defines the Render Blueprint: a Python web service with build command
 `pip install uv && uv sync --frozen --no-dev`, start command
 `uv run --no-dev helios-web --host 0.0.0.0 --port $PORT`, health check `/api/v1/health`, Python
-3.11.3, and `ROBOFLOW_API_KEY`, `GEMINI_API_KEY`, `BACKEND_CORS_ORIGINS` marked `sync: false`
-(set them in the Render dashboard). PyAV ships its own FFmpeg libraries, so no system packages or
-Dockerfile are needed. On the free plan the filesystem is ephemeral: run history and the ledger
-reset on redeploy or instance restart, and each instance keeps its own in-memory rate limits. Point
+3.11.3, and `ROBOFLOW_API_KEY`, `GEMINI_API_KEY`, `BREVO_API_KEY`, `BREVO_SENDER_EMAIL`,
+`HELIOS_FRONTEND_URL`, `BACKEND_CORS_ORIGINS` marked `sync: false` (set them in the Render
+dashboard). Set `HELIOS_FRONTEND_URL` to the deployed Vercel origin so emailed links land on the
+SPA callback route. PyAV ships its own FFmpeg libraries, so no system packages or Dockerfile are
+needed. On the free plan the filesystem is ephemeral: run history, the ledger **and the auth SQLite
+database (users, sessions, magic links and trial counts)** reset on redeploy or instance restart,
+and each instance keeps its own in-memory rate limits. For durable accounts on Render, attach a
+persistent disk and point `HELIOS_WEB_DATA_DIR` at it (or move auth to an external database). Point
 the Vercel frontend at the Render URL (`VITE_API_BASE_URL=https://<render-service>.onrender.com/api/v1`)
 and set `BACKEND_CORS_ORIGINS` on Render to the Vercel origin(s) instead of `*`.
 
@@ -483,6 +550,15 @@ and is used as-is in production builds.
   expose frames (1–16), `max_steps` (1–10) and thinking level (`Auto` leaves it unset). The
   question is prefilled from the selected sample and editable; the composer submits `multipart`
   for uploads or JSON for samples and navigates to the created run.
+- **Auth, trial and account UI**: anonymous visitors see a free-prompt pill in the composer and a
+  guest trial summary with **Sign in** in the sidebar. The sign-in dialog takes a username and
+  email, validates them inline, shows a "check your inbox" state, warns when Brevo is not
+  configured, and shows the signed-in account panel with **Sign out**. After the 3rd free prompt
+  the composer shows the exhausted gate alert with a sign-in button and disables submission.
+  Signed-in users enter their Roboflow API key in a password field that lives only in React memory
+  and is cleared on logout or session expiry; the composer sends it as `X-Roboflow-Key` on run
+  creation. `/auth/callback` reads the one-time token from the query string, strips it with
+  `history.replaceState`, verifies it via `POST /auth/verify` and returns to the workspace.
 - **Investigation (`/runs/:id`)**: a live stage card (sampling → investigating → answer) with an
   elapsed timer while the run is `queued`/`running`, polled every 900 ms with automatic retries on
   transient errors and a warning banner if a refresh fails. When finished it shows the answer with
@@ -492,18 +568,22 @@ and is used as-is in production builds.
   frame timestamp), a cost card (total, ledger basis, token usage, assumptions), and run details
   (request, video probe, models, sampling). Failed runs show the error card with meta/hint; unknown
   ids show a not-found state; deep links and browser back/forward work via `pushState`/`popstate`.
+  Owned frames and source video load through `useProtectedAsset`, which fetches them with auth
+  headers and exposes blob object URLs; bundled sample posters/videos remain direct public URLs.
 - **Layout**: fixed sidebar on desktop, off-canvas drawer with backdrop on ≤1024 px, responsive
   single-column investigation layout on narrow screens, reduced-motion support, keyboard-visible
   focus rings and ARIA labels on icon-only controls.
 
-**Code shape**: `src/api/` (typed fetch client + `ApiError` and response types), `src/hooks/`
-(route/navigation, shared resources, samples/history/health, polling investigation, object URLs,
-copy feedback, elapsed timer), `src/features/home/` (hero, composer, strategy picker, upload
-dropzone, sample grid, recent runs), `src/features/investigation/` (answer, evidence, trace, video,
-cost, details, stage/error states), `src/features/layout/` (app shell, sidebar), `src/components/`
-(shared primitives), `src/lib/` (formatters, labels, routes), `src/styles/` (tokens + global CSS).
-Vite config lives in `frontend/vite.config.ts`; `frontend/vercel.json` rewrites all paths to
-`index.html` for SPA routing.
+**Code shape**: `src/api/` (typed fetch client + `ApiError`, `authStore` for the visitor id and
+bearer token, and response types), `src/hooks/` (route/navigation, shared resources,
+samples/history/health, polling investigation, object URLs, copy feedback, elapsed timer),
+`src/features/auth/` (`AuthProvider`, `useAuth`, `AuthDialog`, `AuthCallbackPage`),
+`src/features/home/` (hero, composer, strategy picker, upload dropzone, sample grid, recent runs),
+`src/features/investigation/` (answer, evidence, trace, video, `useProtectedAsset`, cost, details,
+stage/error states), `src/features/layout/` (app shell, sidebar), `src/components/` (shared
+primitives), `src/lib/` (formatters, labels, routes), `src/styles/` (tokens + global CSS). Vite
+config lives in `frontend/vite.config.ts`; `frontend/vercel.json` rewrites all paths (including
+`/auth/callback`) to `index.html` for SPA routing.
 
 ### Deploying on Vercel (frontend)
 
@@ -517,12 +597,16 @@ Import the repo in Vercel and set:
 | Output Directory | `dist` |
 | Environment variable | `VITE_API_BASE_URL=https://<render-service>.onrender.com/api/v1` |
 
-Then set `BACKEND_CORS_ORIGINS=https://<vercel-app>.vercel.app` on the Render service (comma-separate
-preview domains if needed) and redeploy the backend. `VITE_API_BASE_URL` is baked in at build time,
-so change it and redeploy the frontend if the Render URL changes. Assets (frame JPEGs, sample
-posters/videos, source video) are resolved against the backend origin derived from
-`VITE_API_BASE_URL`; the browser loads them directly from Render. Note that Render's free tier
-sleeps after inactivity, so the first request from a cold frontend can take a little while.
+Then set `BACKEND_CORS_ORIGINS=https://<vercel-app>.vercel.app` and
+`HELIOS_FRONTEND_URL=https://<vercel-app>.vercel.app` on the Render service (comma-separate preview
+domains in `BACKEND_CORS_ORIGINS` if needed) and redeploy the backend. `VITE_API_BASE_URL` is baked
+in at build time, so change it and redeploy the frontend if the Render URL changes. Assets (sample
+posters/videos and owner-scoped frame JPEGs/source video) are resolved against the backend origin
+derived from `VITE_API_BASE_URL`; sample media loads directly, while investigation media is fetched
+with `Authorization` and `X-Helios-Visitor` headers as blobs (the API's `allow_headers=["*"]` CORS
+policy permits those preflight headers and stays credential-free). Note that Render's free tier
+sleeps after inactivity, so the first request from a cold frontend can take a little while, and
+its ephemeral disk resets the SQLite auth database on restart (see the Render section above).
 
 ## Modal path (paused: payment method required)
 
@@ -625,6 +709,7 @@ Helios/
 │   │   ├── bench.py       # latency statistics, SmokeCase, atomic JSON writer
 │   │   ├── media.py       # PNG base64 encoding, blank image, labelled contact sheets
 │   │   ├── roboflow.py    # Roboflow Serverless /infer/lmm client (auth, retries, timings)
+│   │   ├── brevo.py       # Brevo transactional email client for magic-link sign-in
 │   │   ├── gemini.py      # Google AI Studio generateContent client (controller LLM)
 │   │   ├── agent.py       # AgentController: JSON action loop over FrameTools, trace, stopping rule
 │   │   ├── tools.py       # FrameTools: ask_text / look / storyboard / scan + Observation
@@ -639,24 +724,26 @@ Helios/
 │   │   ├── settings.py    # Pydantic BaseSettings (env vars + repo-root .env)
 │   │   ├── config.py      # cached settings singleton + API_PREFIX
 │   │   ├── lifespan.py    # startup/shutdown hooks
+│   │   ├── auth_storage.py # SQLite auth store: users, magic links, sessions, trial usage
 │   │   └── storage.py     # run directory layout, atomic JSON/frame storage, media types
 │   └── domain/
-│       ├── api/           # thin route modules: health, samples, investigations, router, deps, errors
-│       ├── models/        # domain models + constants (RunOptions, allowed video extensions)
-│       ├── schemas/       # Pydantic request/response schemas (base, health, sample, investigation)
-│       └── services/      # errors, health, samples, investigations (jobs, limits, read models)
+│       ├── api/           # thin route modules: health, samples, investigations, auth, router, deps, errors
+│       ├── models/        # domain models + constants (RunOptions, allowed video extensions, Principal/TrialState)
+│       ├── schemas/       # Pydantic request/response schemas (base, health, sample, investigation, auth)
+│       └── services/      # errors, health, samples, investigations (jobs, limits, read models), auth (magic links, sessions, trial)
 │   # next: dataset loaders, verification, budget-aware stopping, metrics
 ├── frontend/              # React + Vite + TypeScript SPA (Vercel target)
 │   ├── package.json / package-lock.json / tsconfig*.json / vite.config.ts / vercel.json
 │   ├── index.html         # SPA shell (title, meta, favicon)
 │   ├── public/favicon.svg
 │   └── src/
-│       ├── api/           # typed fetch client (ApiError) + API response types
+│       ├── api/           # typed fetch client (ApiError), authStore (visitor/session), API response types
 │       ├── components/    # BrandMark, AppLink, StatusPill, CopyButton, EmptyState
 │       ├── features/
-│       │   ├── layout/    # AppShell, Sidebar (desktop rail + mobile drawer)
+│       │   ├── auth/      # AuthProvider, useAuth, AuthDialog, AuthCallbackPage
+│       │   ├── layout/    # AppShell, Sidebar (desktop rail + mobile drawer + account controls)
 │       │   ├── home/      # HomePage, HomeHero, ComposerCard, StrategyPicker, UploadDropzone, SampleGrid, RecentRuns
-│       │   └── investigation/ # InvestigationPage, RunHeader, StageProgress, AnswerCard, EvidenceList, TracePanel, VideoPanel, CostCard, RunDetailsPanel, RunErrorCard
+│       │   └── investigation/ # InvestigationPage, RunHeader, StageProgress, AnswerCard, EvidenceList, TracePanel, VideoPanel, useProtectedAsset, CostCard, RunDetailsPanel, RunErrorCard
 │       ├── hooks/         # useRoute/useNavigation, useResource, health/samples/history, useInvestigation, helpers
 │       ├── lib/           # formatters, labels, routes
 │       ├── styles/        # tokens.css (palette, scales, type, shadows) + global.css
@@ -666,7 +753,7 @@ Helios/
 │   ├── common.py          # pinned VLM, GPU, volumes, vllm_image
 │   ├── smoke.py           # GPU smoke test and microbenchmark (modal run)
 │   └── vllm_server.py     # OpenAI-compatible vLLM endpoint (modal deploy)
-├── tests/                 # pytest suite (no network, no GPU needed; incl. test_web.py, test_investigate.py)
+├── tests/                 # pytest suite (no network, no GPU needed; incl. test_web.py, test_investigate.py, test_auth.py, test_brevo.py)
 ├── results/               # cost_ledger.jsonl + run artifacts (git-ignored)
 ├── data/                  # datasets, videos, frames, web runs (git-ignored)
 └── configs/

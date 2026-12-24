@@ -13,18 +13,26 @@ import av
 import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
-from src.core.config import settings
-from src.core.storage import RunPaths
-from src.main import create_app
 
 from helios import investigate
 from helios.agent import AgentController
 from helios.bench import write_json_atomic
 from helios.cost import CostEntry, CostLedger, utc_now_iso
 from helios.video import VideoError
+from src.core.config import settings
+from src.core.storage import RunPaths
+from src.domain.models.auth import anon_owner_key
+from src.main import create_app
 
 TEST_ROBOFLOW_KEY = "test-roboflow-key"
 TEST_GEMINI_KEY = "test-gemini-key"
+TEST_VISITOR_ID = "test-visitor-0001"
+TEST_OWNER_KEY = anon_owner_key(TEST_VISITOR_ID, "testclient")
+
+
+def _client(app: Any) -> TestClient:
+    """Test client that always identifies as one stable anonymous visitor."""
+    return TestClient(app, headers={"X-Helios-Visitor": TEST_VISITOR_ID})
 
 
 def _encode_clip(path: Path, *, seconds: float = 1.0, fps: int = 10) -> Path:
@@ -192,7 +200,15 @@ def workspace(tmp_path, monkeypatch):
         "GEMINI_API_KEY": TEST_GEMINI_KEY,
         "HELIOS_ROBOFLOW_MODEL": "",
         "HELIOS_GEMINI_MODEL": "",
+        "BREVO_API_KEY": "",
+        "BREVO_SENDER_EMAIL": "",
+        "BREVO_SENDER_NAME": "Helios",
         "BACKEND_CORS_ORIGINS": "*",
+        "HELIOS_FRONTEND_URL": "http://localhost:5173",
+        "HELIOS_AUTH_TRIAL_RUNS": 3,
+        "HELIOS_AUTH_MAGIC_LINK_TTL_MINUTES": 15,
+        "HELIOS_AUTH_SESSION_TTL_DAYS": 30,
+        "HELIOS_AUTH_MAGIC_LINKS_PER_15MIN": 5,
         "HELIOS_WEB_DATA_DIR": str(tmp_path / "web"),
         "HELIOS_SAMPLES_DIR": str(samples_dir),
         "HELIOS_LEDGER": str(tmp_path / "ledger.jsonl"),
@@ -295,7 +311,7 @@ def test_health_reports_keys_budget_limits_and_never_key_values(workspace):
     )
     CostLedger(ledger_path).log(entry)
 
-    client = TestClient(app)
+    client = _client(app)
     response = client.get("/api/v1/health")
     assert response.status_code == 200
     body = response.json()
@@ -319,7 +335,9 @@ def test_health_reports_keys_budget_limits_and_never_key_values(workspace):
         "max_steps": 10,
         "runs_per_hour": 20,
         "max_concurrent": 2,
+        "trial_runs": 3,
     }
+    assert body["auth"] == {"magic_link_ready": False, "trial_runs": 3}
     assert TEST_ROBOFLOW_KEY not in response.text
     assert TEST_GEMINI_KEY not in response.text
 
@@ -331,7 +349,7 @@ def test_health_reports_missing_keys_and_corrupt_ledger(workspace, monkeypatch):
     settings.ledger_path.parent.mkdir(parents=True, exist_ok=True)
     settings.ledger_path.write_text("not json\n", encoding="utf-8")
 
-    body = TestClient(app).get("/api/v1/health").json()
+    body = _client(app).get("/api/v1/health").json()
     assert body["live_ready"] is False
     assert body["keys"] == {"roboflow": False, "gemini": False}
     assert body["budget"]["spent_usd"] == 0.0
@@ -340,7 +358,7 @@ def test_health_reports_missing_keys_and_corrupt_ledger(workspace, monkeypatch):
 
 def test_root_and_openapi(workspace):
     app, _ = workspace["build"]()
-    client = TestClient(app)
+    client = _client(app)
     assert client.get("/api/v1").json() == {
         "service": "helios",
         "version": "0.1.0",
@@ -360,7 +378,7 @@ def test_root_and_openapi(workspace):
 
 def test_samples_list_and_serve_manifest_assets(workspace):
     app, _ = workspace["build"]()
-    client = TestClient(app)
+    client = _client(app)
 
     response = client.get("/api/v1/samples")
     assert response.status_code == 200
@@ -390,7 +408,7 @@ def test_samples_list_and_serve_manifest_assets(workspace):
 
 def test_sample_assets_and_ids_return_404(workspace):
     app, settings = workspace["build"]()
-    client = TestClient(app)
+    client = _client(app)
     assert client.get("/api/v1/samples/missing/poster").status_code == 404
     assert client.get("/api/v1/samples/missing/video").status_code == 404
     assert client.get("/api/v1/samples/Not%20Valid/poster").status_code == 404
@@ -417,7 +435,7 @@ def test_upload_queues_investigation_and_serves_frames_video_and_detail(workspac
     recorder = RunRecorder()
     monkeypatch.setattr(investigate, "run_investigation", recorder)
     app, settings = workspace["build"]()
-    client = TestClient(app)
+    client = _client(app)
 
     response = _upload(
         client,
@@ -528,7 +546,7 @@ def test_upload_agent_strategy_wiring_uses_controller_settings(workspace, monkey
     recorder = RunRecorder()
     monkeypatch.setattr(investigate, "run_investigation", recorder)
     app, _ = workspace["build"](vlm_model="qwen3vl-7b-instruct", controller_model="gemini-custom")
-    client = TestClient(app)
+    client = _client(app)
 
     response = _upload(
         client,
@@ -567,7 +585,7 @@ def test_upload_validation_errors_do_not_leave_run_directories(workspace, monkey
     monkeypatch.setattr(investigate, "run_investigation", RunRecorder())
     clip = workspace["clip_bytes"]
     app, _ = workspace["build"](max_upload_mb=0.02, max_video_seconds=5.0)
-    client = TestClient(app)
+    client = _client(app)
     service = app.state.service
 
     bad_ext = _upload(client, b"hello", filename="notes.txt", content_type="text/plain")
@@ -638,7 +656,7 @@ def test_upload_validation_errors_do_not_leave_run_directories(workspace, monkey
 def test_upload_rejects_video_longer_than_limit(workspace, monkeypatch):
     monkeypatch.setattr(investigate, "run_investigation", RunRecorder())
     app, _ = workspace["build"](max_video_seconds=0.5)
-    client = TestClient(app)
+    client = _client(app)
     response = _upload(client, workspace["clip_bytes"])
     assert response.status_code == 422
     assert "the limit is 0.5 s" in response.json()["detail"]
@@ -652,7 +670,7 @@ def test_sample_run_defaults_to_suggested_question_and_frames(workspace, monkeyp
     recorder = RunRecorder()
     monkeypatch.setattr(investigate, "run_investigation", recorder)
     app, _ = workspace["build"]()
-    client = TestClient(app)
+    client = _client(app)
 
     response = _run_sample(client)
     assert response.status_code == 202, response.text
@@ -678,7 +696,7 @@ def test_sample_run_accepts_overrides_and_rejects_bad_requests(workspace, monkey
     recorder = RunRecorder()
     monkeypatch.setattr(investigate, "run_investigation", recorder)
     app, _ = workspace["build"]()
-    client = TestClient(app)
+    client = _client(app)
 
     response = _run_sample(
         client,
@@ -720,7 +738,7 @@ def test_sample_run_accepts_overrides_and_rejects_bad_requests(workspace, monkey
 def test_sample_run_out_of_range_window_fails_job_with_video_error(workspace, monkeypatch):
     monkeypatch.setattr(investigate, "run_investigation", RunRecorder())
     app, _ = workspace["build"]()
-    client = TestClient(app)
+    client = _client(app)
     response = _run_sample(client, start_s=5.0, end_s=6.0)
     assert response.status_code == 202, response.text
     detail = _wait_for(client, response.json()["id"])
@@ -742,7 +760,7 @@ def test_provider_error_in_result_marks_investigation_failed(workspace, monkeypa
     error = {"type": "RoboflowError", "status_code": 429, "message": "credits exhausted"}
     monkeypatch.setattr(investigate, "run_investigation", RunRecorder(error=error))
     app, _ = workspace["build"]()
-    client = TestClient(app)
+    client = _client(app)
     response = _run_sample(client)
     assert response.status_code == 202
     detail = _wait_for(client, response.json()["id"])
@@ -763,7 +781,7 @@ def test_unexpected_worker_exception_marks_investigation_failed(workspace, monke
         investigate, "run_investigation", RunRecorder(raise_exc=RuntimeError("boom"))
     )
     app, _ = workspace["build"]()
-    client = TestClient(app)
+    client = _client(app)
     response = _run_sample(client)
     assert response.status_code == 202
     detail = _wait_for(client, response.json()["id"])
@@ -780,7 +798,7 @@ def test_extract_frames_error_marks_failed_before_sampling(workspace, monkeypatc
 
     monkeypatch.setattr(investigations_service, "extract_frames", broken_extract)
     app, _ = workspace["build"]()
-    client = TestClient(app)
+    client = _client(app)
     response = _run_sample(client)
     assert response.status_code == 202
     detail = _wait_for(client, response.json()["id"])
@@ -802,7 +820,7 @@ def test_missing_keys_return_503_and_do_not_create_runs(workspace, monkeypatch):
     app, _ = workspace["build"]()
     monkeypatch.setattr(settings, "ROBOFLOW_API_KEY", "")
     monkeypatch.setattr(settings, "GEMINI_API_KEY", TEST_GEMINI_KEY)
-    client = TestClient(app)
+    client = _client(app)
 
     for payload in (
         {"sample_id": "tiny", "strategy": "agent"},
@@ -832,7 +850,7 @@ def test_missing_keys_return_503_and_do_not_create_runs(workspace, monkeypatch):
 def test_rate_limit_per_client_returns_429_and_honours_forwarded_for(workspace, monkeypatch):
     monkeypatch.setattr(investigate, "run_investigation", RunRecorder())
     app, _ = workspace["build"](runs_per_hour=2, max_concurrent=4)
-    client = TestClient(app)
+    client = _client(app)
 
     first = _run_sample(client)
     second = _run_sample(client)
@@ -856,7 +874,7 @@ def test_busy_returns_503_when_worker_slots_are_full(workspace, monkeypatch):
     recorder = RunRecorder(gate=gate, started=started)
     monkeypatch.setattr(investigate, "run_investigation", recorder)
     app, _ = workspace["build"](max_concurrent=1)
-    client = TestClient(app)
+    client = _client(app)
     try:
         first = _run_sample(client)
         assert first.status_code == 202
@@ -883,7 +901,7 @@ def test_list_investigations_is_newest_first_and_respects_limit(workspace, monke
     recorder = RunRecorder()
     monkeypatch.setattr(investigate, "run_investigation", recorder)
     app, _ = workspace["build"](runs_per_hour=10, max_concurrent=4)
-    client = TestClient(app)
+    client = _client(app)
 
     created = []
     for question in ("First?", "Second?", "Third?"):
@@ -914,7 +932,7 @@ def test_list_investigations_is_newest_first_and_respects_limit(workspace, monke
 
 def test_unknown_and_malformed_run_ids_return_404(workspace):
     app, _ = workspace["build"]()
-    client = TestClient(app)
+    client = _client(app)
     for path in (
         "/api/v1/investigations/web-agent-20260101T000000Z-abcdef",
         "/api/v1/investigations/not-a-run",
@@ -930,13 +948,14 @@ def test_stale_running_and_missing_result_runs_are_reported_failed(workspace):
     app, _ = workspace["build"](stale_after_s=5.0)
     service = app.state.service
     store = service.store
-    client = TestClient(app)
+    client = _client(app)
 
     def make_run(strategy: str, status: dict[str, Any]) -> RunPaths:
         run_id = store.new_run_id(strategy)
         paths = store.create_run(
             {
                 "run_id": run_id,
+                "owner": TEST_OWNER_KEY,
                 "source": "sample",
                 "created_utc": utc_now_iso(),
                 "options": {

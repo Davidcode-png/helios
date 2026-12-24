@@ -61,6 +61,21 @@ class ServiceUnavailableError(ServiceError):
     status_code = 503
 
 
+class UnauthorizedError(ServiceError):
+    """The session token is missing, malformed or expired, or a magic link is invalid."""
+
+    status_code = 401
+
+    def __init__(self, message: str):
+        super().__init__(message, headers={"WWW-Authenticate": "Bearer"})
+
+
+class TrialExhaustedError(ServiceError):
+    """An anonymous visitor used all free prompts and must sign in to continue."""
+
+    status_code = 403
+
+
 __all__ = [
     "BusyError",
     "NotFoundError",
@@ -68,6 +83,8 @@ __all__ = [
     "RateLimitError",
     "ServiceError",
     "ServiceUnavailableError",
+    "TrialExhaustedError",
+    "UnauthorizedError",
     "UnsupportedMediaError",
     "ValidationError",
 ]

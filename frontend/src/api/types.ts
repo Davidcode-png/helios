@@ -26,6 +26,12 @@ export interface LimitsInfo {
   max_steps: number
   runs_per_hour: number
   max_concurrent: number
+  trial_runs: number
+}
+
+export interface AuthStatus {
+  magic_link_ready: boolean
+  trial_runs: number
 }
 
 export interface HealthResponse {
@@ -35,6 +41,44 @@ export interface HealthResponse {
   keys: KeysStatus
   budget: BudgetStatus
   limits: LimitsInfo
+  auth: AuthStatus
+}
+
+export interface TrialInfo {
+  limit: number
+  used: number
+  remaining: number
+  exhausted: boolean
+}
+
+export interface AuthUser {
+  id: string
+  username: string
+}
+
+export interface MagicLinkRequest {
+  username: string
+  email: string
+}
+
+export interface MagicLinkSent {
+  detail: string
+  expires_minutes: number
+}
+
+export interface AuthSessionResponse {
+  token: string
+  expires_utc: string
+  user: AuthUser
+  trial: TrialInfo
+}
+
+export interface SessionInfo {
+  authenticated: boolean
+  user: AuthUser | null
+  trial: TrialInfo
+  magic_link_ready: boolean
+  roboflow_server_ready: boolean
 }
 
 export interface SampleInfo {

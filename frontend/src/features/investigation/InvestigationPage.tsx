@@ -4,6 +4,7 @@ import type { InvestigationDetail } from '../../api/types'
 import { AppLink } from '../../components/AppLink'
 import { EmptyState } from '../../components/EmptyState'
 import { useInvestigation } from '../../hooks/useInvestigation'
+import { useAuth } from '../auth/useAuth'
 import { AnswerCard } from './AnswerCard'
 import { CostCard } from './CostCard'
 import { EvidenceList } from './EvidenceList'
@@ -84,7 +85,8 @@ function LoadingSkeleton() {
 
 /** Run page: live progress while queued/running, then the grounded answer, evidence, trace and cost. */
 export function InvestigationPage({ runId, onSettled }: InvestigationPageProps) {
-  const { data: run, error, loading, notFound, retry } = useInvestigation(runId, onSettled)
+  const { identityKey } = useAuth()
+  const { data: run, error, loading, notFound, retry } = useInvestigation(runId, onSettled, identityKey)
   const [frameFocus, setFrameFocus] = useState<FrameFocus | null>(null)
 
   const handleFocusFrame = useCallback((index: number) => {

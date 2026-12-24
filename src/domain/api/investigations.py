@@ -5,11 +5,11 @@ from __future__ import annotations
 import math
 from typing import Annotated
 
-from fastapi import APIRouter, File, Form, Query, UploadFile, status
+from fastapi import APIRouter, File, Form, Header, Query, UploadFile, status
 from fastapi.responses import FileResponse
 
 from src.core.storage import video_media_type
-from src.domain.api.dependencies import ClientKeyDep, ServiceDep
+from src.domain.api.dependencies import ClientKeyDep, PrincipalDep, ServiceDep
 from src.domain.schemas.investigation import (
     InvestigationCreated,
     InvestigationDetail,
@@ -50,6 +50,7 @@ def _parse_optional_float(name: str, raw: str | None) -> float | None:
 def create_investigation(
     service: ServiceDep,
     client: ClientKeyDep,
+    principal: PrincipalDep,
     video: Annotated[UploadFile, File()],
     question: Annotated[str, Form()] = "",
     strategy: Annotated[str, Form()] = "agent",
@@ -58,6 +59,7 @@ def create_investigation(
     end_s: Annotated[str | None, Form()] = None,
     max_steps: Annotated[str | None, Form()] = None,
     thinking_level: Annotated[str | None, Form()] = None,
+    roboflow_key: Annotated[str | None, Header(alias="X-Roboflow-Key")] = None,
 ) -> InvestigationCreated:
     """Validate an uploaded video and queue its investigation job."""
     options = service.validate_options(
@@ -72,6 +74,8 @@ def create_investigation(
     try:
         return service.create_upload(
             client_key=client,
+            principal=principal,
+            roboflow_key=roboflow_key,
             upload=video.file,
             filename=video.filename or "",
             options=options,
@@ -85,6 +89,8 @@ def create_sample_investigation(
     payload: SampleRunRequest,
     service: ServiceDep,
     client: ClientKeyDep,
+    principal: PrincipalDep,
+    roboflow_key: Annotated[str | None, Header(alias="X-Roboflow-Key")] = None,
 ) -> InvestigationCreated:
     """Queue an investigation for a bundled sample clip, filling in suggested defaults."""
     entry = samples_service.get_sample_entry(payload.sample_id)
@@ -98,39 +104,50 @@ def create_sample_investigation(
         max_steps=payload.max_steps,
         thinking_level=payload.thinking_level,
     )
-    return service.create_sample(client_key=client, sample_id=payload.sample_id, options=options)
+    return service.create_sample(
+        client_key=client,
+        principal=principal,
+        roboflow_key=roboflow_key,
+        sample_id=payload.sample_id,
+        options=options,
+    )
 
 
 @router.get("", response_model=list[InvestigationSummary])
 def list_investigations(
     service: ServiceDep,
+    principal: PrincipalDep,
     limit: int = Query(DEFAULT_LIST_LIMIT, ge=1, le=MAX_LIST_LIMIT),
 ) -> list[InvestigationSummary]:
-    """Return newest-first summaries of stored investigations."""
-    return service.list_summaries(limit=limit)
+    """Return newest-first summaries of the caller's own investigations."""
+    return service.list_summaries(owner_key=principal.owner_key, limit=limit)
 
 
 @router.get("/{run_id}", response_model=InvestigationDetail)
-def get_investigation(run_id: str, service: ServiceDep) -> InvestigationDetail:
+def get_investigation(
+    run_id: str, service: ServiceDep, principal: PrincipalDep
+) -> InvestigationDetail:
     """Return the full state of one investigation for polling clients."""
-    return service.get_detail(run_id)
+    return service.get_detail(run_id, owner_key=principal.owner_key)
 
 
 @router.get("/{run_id}/frames/{index}")
-def get_frame(run_id: str, index: int, service: ServiceDep) -> FileResponse:
-    """Serve one sampled frame as a cacheable JPEG preview."""
-    path = service.frame_file(run_id, index)
+def get_frame(
+    run_id: str, index: int, service: ServiceDep, principal: PrincipalDep
+) -> FileResponse:
+    """Serve one sampled frame as a private-cacheable JPEG preview."""
+    path = service.frame_file(run_id, index, owner_key=principal.owner_key)
     return FileResponse(
         path,
         media_type="image/jpeg",
-        headers={"Cache-Control": "public, max-age=86400, immutable"},
+        headers={"Cache-Control": "private, max-age=3600"},
     )
 
 
 @router.get("/{run_id}/video")
-def get_video(run_id: str, service: ServiceDep) -> FileResponse:
+def get_video(run_id: str, service: ServiceDep, principal: PrincipalDep) -> FileResponse:
     """Serve the stored source video (Range requests are handled by FileResponse)."""
-    path = service.video_file(run_id)
+    path = service.video_file(run_id, owner_key=principal.owner_key)
     return FileResponse(
         path,
         media_type=video_media_type(path),

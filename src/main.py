@@ -14,6 +14,7 @@ from src.core.config import API_PREFIX, settings
 from src.core.lifespan import lifespan
 from src.domain.api.errors import service_error_handler
 from src.domain.api.router import api_router
+from src.domain.services.auth import AuthService
 from src.domain.services.errors import ServiceError
 from src.domain.services.investigations import InvestigationService
 
@@ -35,7 +36,9 @@ def create_app() -> FastAPI:
             "trace and imputed cost."
         ),
     )
-    app.state.service = InvestigationService()
+    auth_service = AuthService()
+    app.state.auth = auth_service
+    app.state.service = InvestigationService(auth=auth_service)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origins,

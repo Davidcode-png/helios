@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import re
 import shutil
+import time
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -154,10 +155,21 @@ class InvestigationStore:
 
     @staticmethod
     def _read_json(path: Path) -> dict[str, Any] | None:
-        if not path.is_file():
-            return None
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            return None
-        return data if isinstance(data, dict) else None
+        # Atomic replaces can briefly race a concurrent reader on Windows (sharing violation or
+        # an in-flight rename); retry a couple of times before treating the file as absent.
+        for attempt in range(3):
+            try:
+                if not path.is_file():
+                    data: Any = None
+                else:
+                    data = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                data = None
+            else:
+                if isinstance(data, dict):
+                    return data
+                if path.is_file():
+                    return None
+            if attempt < 2:
+                time.sleep(0.005 * (attempt + 1))
+        return None

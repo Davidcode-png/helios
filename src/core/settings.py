@@ -29,7 +29,16 @@ class Settings(BaseSettings):
     HELIOS_ROBOFLOW_MODEL: str = ""
     HELIOS_GEMINI_MODEL: str = ""
 
+    BREVO_API_KEY: str = ""
+    BREVO_SENDER_EMAIL: str = ""
+    BREVO_SENDER_NAME: str = "Helios"
+
     BACKEND_CORS_ORIGINS: str = "*"
+    HELIOS_FRONTEND_URL: str = "http://localhost:5173"
+    HELIOS_AUTH_TRIAL_RUNS: int = 3
+    HELIOS_AUTH_MAGIC_LINK_TTL_MINUTES: int = 15
+    HELIOS_AUTH_SESSION_TTL_DAYS: int = 30
+    HELIOS_AUTH_MAGIC_LINKS_PER_15MIN: int = 5
 
     HELIOS_WEB_DATA_DIR: str = ""
     HELIOS_SAMPLES_DIR: str = ""
@@ -142,3 +151,47 @@ class Settings(BaseSettings):
     @property
     def controller_max_output_tokens(self) -> int:
         return self.HELIOS_WEB_CONTROLLER_MAX_OUTPUT_TOKENS
+
+    @property
+    def auth_dir(self) -> Path:
+        """Directory holding the SQLite auth database (users, sessions, magic links, trials)."""
+        return self.data_dir / "auth"
+
+    @property
+    def frontend_url(self) -> str:
+        """Public frontend origin used to build magic-link callback URLs."""
+        return (self.HELIOS_FRONTEND_URL.strip() or "http://localhost:5173").rstrip("/")
+
+    @property
+    def magic_link_callback_url(self) -> str:
+        return f"{self.frontend_url}/auth/callback"
+
+    @property
+    def trial_runs(self) -> int:
+        """Free anonymous investigation prompts allowed per visitor before sign-in."""
+        return max(0, self.HELIOS_AUTH_TRIAL_RUNS)
+
+    @property
+    def magic_link_ttl_minutes(self) -> int:
+        return max(1, self.HELIOS_AUTH_MAGIC_LINK_TTL_MINUTES)
+
+    @property
+    def session_ttl_days(self) -> int:
+        return max(1, self.HELIOS_AUTH_SESSION_TTL_DAYS)
+
+    @property
+    def magic_links_per_window(self) -> int:
+        return max(1, self.HELIOS_AUTH_MAGIC_LINKS_PER_15MIN)
+
+    @property
+    def magic_link_ready(self) -> bool:
+        """Whether Brevo credentials are configured for sending sign-in emails."""
+        return bool(self.BREVO_API_KEY.strip() and self.BREVO_SENDER_EMAIL.strip())
+
+    @property
+    def roboflow_server_ready(self) -> bool:
+        return bool(self.ROBOFLOW_API_KEY.strip())
+
+    @property
+    def gemini_server_ready(self) -> bool:
+        return bool(self.GEMINI_API_KEY.strip())

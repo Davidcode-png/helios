@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter
 
+from src.domain.api.auth import router as auth_router
 from src.domain.api.health import router as health_router
 from src.domain.api.investigations import router as investigations_router
 from src.domain.api.samples import router as samples_router
@@ -20,5 +21,6 @@ def read_index() -> ServiceIndex:
 
 
 api_router.include_router(health_router)
+api_router.include_router(auth_router)
 api_router.include_router(samples_router)
 api_router.include_router(investigations_router)

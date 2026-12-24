@@ -269,6 +269,100 @@
   opacity: 0.16;
 }
 
+.sidebar__account {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 16px;
+  background: rgba(255, 255, 255, 0.055);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.sidebar__account-id {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.sidebar__avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  flex-shrink: 0;
+  border-radius: 11px;
+  background: rgba(75, 136, 162, 0.28);
+  color: #d5e9f2;
+}
+
+.sidebar__avatar--guest {
+  background: rgba(255, 255, 255, 0.08);
+  color: rgba(255, 249, 251, 0.72);
+}
+
+.sidebar__account-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.sidebar__account-name {
+  font-size: 13px;
+  font-weight: 650;
+  line-height: 1.25;
+  color: var(--color-paper);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sidebar__account-sub {
+  font-size: 11.5px;
+  line-height: 1.35;
+  color: rgba(255, 249, 251, 0.52);
+}
+
+.sidebar__account-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  height: 34px;
+  padding: 0 12px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--color-paper);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 650;
+  cursor: pointer;
+  transition:
+    background 0.16s ease,
+    border-color 0.16s ease;
+}
+
+.sidebar__account-btn:hover {
+  background: rgba(255, 255, 255, 0.1);
+  border-color: rgba(255, 255, 255, 0.24);
+}
+
+.sidebar__account-btn--primary {
+  border-color: rgba(75, 136, 162, 0.55);
+  background: rgba(75, 136, 162, 0.3);
+  color: #ffffff;
+}
+
+.sidebar__account-btn--primary:hover {
+  background: rgba(75, 136, 162, 0.46);
+  border-color: rgba(75, 136, 162, 0.72);
+}
+
 .sidebar__system {
   display: flex;
   flex-direction: column;

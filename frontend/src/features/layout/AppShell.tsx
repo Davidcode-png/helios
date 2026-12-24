@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
-import { Menu, Plus } from 'lucide-react'
+import { LogIn, Menu, Plus, UserRound } from 'lucide-react'
 import type { HealthResponse, InvestigationSummary } from '../../api/types'
 import { AppLink } from '../../components/AppLink'
 import { BrandMark } from '../../components/BrandMark'
 import { useNavigation } from '../../hooks/useNavigation'
+import { useAuth } from '../auth/useAuth'
 import { Sidebar } from './Sidebar'
 import './AppShell.css'
 import './Sidebar.css'
@@ -19,7 +20,9 @@ interface AppShellProps {
 /** Fixed ink sidebar on desktop; sticky top bar with an off-canvas drawer on smaller screens. */
 export function AppShell({ health, healthError, history, historyLoading, children }: AppShellProps) {
   const { navigate } = useNavigation()
+  const { authenticated, user, openAuthDialog } = useAuth()
   const [menuOpen, setMenuOpen] = useState(false)
+  const accountLabel = authenticated && user ? `@${user.username}` : 'Sign in'
 
   const closeMenu = useCallback(() => setMenuOpen(false), [])
   const openMenu = () => setMenuOpen(true)
@@ -68,6 +71,20 @@ export function AppShell({ health, healthError, history, historyLoading, childre
             <span className="topbar__brand-name">Helios</span>
           </AppLink>
           <span className="topbar__spacer" />
+          <button
+            type="button"
+            className="btn btn--ghost btn--sm topbar__account"
+            onClick={openAuthDialog}
+            aria-label={authenticated && user ? `Account ${accountLabel}` : 'Sign in'}
+            title={authenticated && user ? `Account ${accountLabel}` : 'Sign in'}
+          >
+            {authenticated && user ? (
+              <UserRound size={15} aria-hidden="true" />
+            ) : (
+              <LogIn size={15} aria-hidden="true" />
+            )}
+            <span className="topbar__account-label">{accountLabel}</span>
+          </button>
           <button type="button" className="btn btn--primary btn--sm" onClick={handleNewInvestigation}>
             <Plus size={16} aria-hidden="true" />
             <span>New run</span>

@@ -64,6 +64,17 @@
     flex: 1;
   }
 
+  .topbar__account {
+    flex-shrink: 0;
+  }
+
+  .topbar__account-label {
+    max-width: 120px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
   .sidebar-backdrop {
     display: block;
     position: fixed;
@@ -77,6 +88,17 @@
     -webkit-backdrop-filter: blur(3px);
     cursor: pointer;
     animation: fade-in 0.2s ease both;
+  }
+}
+
+@media (max-width: 520px) {
+  .topbar__account {
+    width: 38px;
+    padding: 0;
+  }
+
+  .topbar__account-label {
+    display: none;
   }
 }
 

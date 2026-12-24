@@ -7,13 +7,16 @@ import {
   Clock3,
   Film,
   LoaderCircle,
+  Lock,
+  LogIn,
   RotateCcw,
   ShieldCheck,
   SlidersHorizontal,
+  Sparkles,
   UploadCloud,
   type LucideIcon,
 } from 'lucide-react'
-import { createSampleRun, createUploadRun, resolveAssetUrl, toErrorMessage } from '../../api/client'
+import { ApiError, createSampleRun, createUploadRun, resolveAssetUrl, toErrorMessage } from '../../api/client'
 import type {
   HealthResponse,
   InvestigationCreated,
@@ -23,10 +26,13 @@ import type {
 } from '../../api/types'
 import { formatClock, formatLimit } from '../../lib/format'
 import { STRATEGIES } from '../../lib/labels'
+import { useAuth } from '../auth/useAuth'
 import { StrategyPicker, ThinkingPicker } from './StrategyPicker'
 import { UploadDropzone } from './UploadDropzone'
 import { validateVideoFile } from './upload'
 import './ComposerCard.css'
+
+const ROBOFLOW_KEY_PATTERN = /^[\x21-\x7e]{8,200}$/
 
 export type ComposerSource = 'upload' | 'sample'
 
@@ -144,6 +150,7 @@ export function ComposerCard({
   const [thinkingLevel, setThinkingLevel] = useState<ThinkingLevel | ''>('')
   const [submitError, setSubmitError] = useState<{ key: string; message: string } | null>(null)
   const [submitting, setSubmitting] = useState(false)
+  const { authenticated, trial, openAuthDialog, refreshSession, roboflowKey, setRoboflowKey } = useAuth()
 
   const limits = health?.limits ?? null
   const maxFrames = limits?.max_frames ?? 32
@@ -163,10 +170,11 @@ export function ComposerCard({
 
   const missingKeys = health
     ? [
-        !health.keys.roboflow ? 'Roboflow' : null,
+        !authenticated && !health.keys.roboflow ? 'Roboflow' : null,
         strategy === 'agent' && !health.keys.gemini ? 'Gemini' : null,
       ].filter((name): name is string => name !== null)
     : []
+  const trialExhausted = !authenticated && Boolean(trial?.exhausted)
 
   const summaryFrames = parseWholeNumber(framesValue)
   const hasWindow = Boolean(startInput.trim() || endInput.trim())
@@ -224,6 +232,7 @@ export function ComposerCard({
   const handleThinkingChange = (next: ThinkingLevel | '') => setThinkingLevel(next)
   const handleStrategyChange = (next: StrategyName) => setStrategy(next)
   const handleToggleAdvanced = () => setAdvancedOpen((open) => !open)
+  const handleRoboflowKeyChange = (event: ChangeEvent<HTMLInputElement>) => setRoboflowKey(event.target.value)
 
   const endPlaceholder =
     source === 'sample' && activeSample
@@ -237,6 +246,21 @@ export function ComposerCard({
     if (submitting) return
     const fail = (message: string) => setSubmitError({ key: errorKey, message })
 
+    if (trialExhausted) {
+      openAuthDialog()
+      return
+    }
+    const trimmedRoboflowKey = roboflowKey.trim()
+    if (authenticated) {
+      if (!trimmedRoboflowKey) {
+        fail('Add your Roboflow API key to run investigations while signed in.')
+        return
+      }
+      if (!ROBOFLOW_KEY_PATTERN.test(trimmedRoboflowKey)) {
+        fail("That Roboflow API key doesn't look valid. Paste the key from your Roboflow account settings.")
+        return
+      }
+    }
     if (source === 'upload' && !file) {
       fail(fileError ?? 'Add a video file before running an investigation.')
       return
@@ -297,32 +321,42 @@ export function ComposerCard({
     setSubmitError(null)
     setSubmitting(true)
     try {
+      const roboflowHeaderKey = authenticated ? trimmedRoboflowKey : null
       if (source === 'sample' && activeSample) {
-        const created = await createSampleRun({
-          sample_id: activeSample.id,
-          question: trimmedQuestion,
-          strategy,
-          frames,
-          start_s: startS,
-          end_s: endS,
-          max_steps: maxStepsValue ?? 6,
-          thinking_level: thinking,
-        })
+        const created = await createSampleRun(
+          {
+            sample_id: activeSample.id,
+            question: trimmedQuestion,
+            strategy,
+            frames,
+            start_s: startS,
+            end_s: endS,
+            max_steps: maxStepsValue ?? 6,
+            thinking_level: thinking,
+          },
+          roboflowHeaderKey,
+        )
         onCreated(created)
       } else if (file) {
-        const created = await createUploadRun({
-          file,
-          question: trimmedQuestion,
-          strategy,
-          frames,
-          startS,
-          endS,
-          maxSteps: maxStepsValue,
-          thinkingLevel: thinking,
-        })
+        const created = await createUploadRun(
+          {
+            file,
+            question: trimmedQuestion,
+            strategy,
+            frames,
+            startS,
+            endS,
+            maxSteps: maxStepsValue,
+            thinkingLevel: thinking,
+          },
+          roboflowHeaderKey,
+        )
         onCreated(created)
       }
     } catch (error) {
+      if (error instanceof ApiError && (error.status === 403 || error.status === 401)) {
+        void refreshSession()
+      }
       setSubmitError({ key: errorKey, message: toErrorMessage(error) })
     } finally {
       setSubmitting(false)
@@ -335,6 +369,16 @@ export function ComposerCard({
         <div className="composer__heading">
           <p className="composer__kicker">New investigation</p>
           <h2 className="composer__title">What should Helios look into?</h2>
+          {!authenticated && trial ? (
+            <p className={`composer__trial ${trial.exhausted ? 'composer__trial--empty' : ''}`}>
+              <Sparkles size={13} aria-hidden="true" />
+              <span>
+                {trial.exhausted
+                  ? 'Free prompts used — sign in to continue'
+                  : `${trial.remaining} of ${trial.limit} free prompt${trial.limit === 1 ? '' : 's'} left`}
+              </span>
+            </p>
+          ) : null}
         </div>
         <div className="composer__tabs" role="tablist" aria-label="Video source">
           {SOURCE_TABS.map((tab) => (
@@ -385,6 +429,44 @@ export function ComposerCard({
         </div>
 
         <div className="composer__fields">
+          {authenticated ? (
+            <div className="field">
+              <div className="field__label-row">
+                <label className="field__label" htmlFor="composer-roboflow-key">
+                  Your Roboflow API key
+                </label>
+                <span className="composer__key-badge">
+                  <Lock size={11} aria-hidden="true" /> Memory only
+                </span>
+              </div>
+              <input
+                id="composer-roboflow-key"
+                className="input"
+                type="password"
+                value={roboflowKey}
+                onChange={handleRoboflowKeyChange}
+                placeholder="Paste your Roboflow API key"
+                autoComplete="off"
+                autoCapitalize="none"
+                spellCheck={false}
+                maxLength={200}
+                disabled={submitting}
+              />
+              <p className="field__hint">
+                Used only for your runs and billed to your Roboflow account. Kept in this tab's memory,
+                never saved with a run.{' '}
+                <a
+                  href="https://app.roboflow.com/settings/api"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="composer__key-link"
+                >
+                  Get your key
+                </a>
+              </p>
+            </div>
+          ) : null}
+
           <div className="field">
             <div className="field__label-row">
               <label className="field__label" htmlFor="composer-question">
@@ -530,8 +612,21 @@ export function ComposerCard({
         </div>
       </div>
 
-      {missingKeys.length > 0 || visibleSubmitError ? (
+      {trialExhausted || missingKeys.length > 0 || visibleSubmitError ? (
         <div className="composer__alerts">
+          {trialExhausted ? (
+            <div className="alert alert--warning composer__gate" role="status">
+              <Lock size={16} aria-hidden="true" />
+              <span>
+                You've used all {trial?.limit ?? 0} free prompts. Sign in with your username and add your
+                Roboflow key to keep investigating.
+              </span>
+              <button type="button" className="btn btn--primary btn--sm" onClick={openAuthDialog}>
+                <LogIn size={15} aria-hidden="true" />
+                <span>Sign in</span>
+              </button>
+            </div>
+          ) : null}
           {missingKeys.length > 0 ? (
             <div className="alert alert--warning" role="status">
               <AlertTriangle size={16} aria-hidden="true" />
@@ -565,14 +660,22 @@ export function ComposerCard({
           </p>
           <p className="composer__secure">
             <ShieldCheck size={13} aria-hidden="true" />
-            Keys stay on the server — nothing secret is stored with a run.
+            {authenticated
+              ? 'Your Roboflow key stays in memory for this run — never saved with a run or in logs.'
+              : 'Free trial runs use the server keys — nothing secret is stored with a run.'}
           </p>
         </div>
         <button
           type="submit"
           className="btn btn--primary btn--lg composer__submit"
-          disabled={submitting || missingKeys.length > 0}
-          title={missingKeys.length > 0 ? `Missing server keys: ${missingKeys.join(', ')}` : undefined}
+          disabled={submitting || missingKeys.length > 0 || trialExhausted}
+          title={
+            trialExhausted
+              ? 'Sign in to keep investigating'
+              : missingKeys.length > 0
+                ? `Missing server keys: ${missingKeys.join(', ')}`
+                : undefined
+          }
         >
           {submitting ? (
             <LoaderCircle size={18} className="btn__spinner" aria-hidden="true" />

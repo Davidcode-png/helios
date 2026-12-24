@@ -1,4 +1,4 @@
-import { ArrowUpRight, BookOpen, Home, Plus, X } from 'lucide-react'
+import { ArrowUpRight, BookOpen, Home, LogIn, LogOut, Plus, Sparkles, UserRound, X } from 'lucide-react'
 import { resolveDocsUrl } from '../../api/client'
 import type { HealthResponse, InvestigationSummary } from '../../api/types'
 import { AppLink } from '../../components/AppLink'
@@ -6,6 +6,7 @@ import { BrandMark } from '../../components/BrandMark'
 import { useNavigation } from '../../hooks/useNavigation'
 import { clamp, formatCredits, formatLimit, formatUsd } from '../../lib/format'
 import { runPath } from '../../lib/routes'
+import { useAuth } from '../auth/useAuth'
 
 interface SidebarProps {
   health: HealthResponse | null
@@ -60,7 +61,24 @@ export function Sidebar({
   onNewInvestigation,
 }: SidebarProps) {
   const { route } = useNavigation()
+  const { authenticated, user, trial, openAuthDialog, logout } = useAuth()
   const activeRunId = route.name === 'run' ? route.runId : null
+  const trialSummary = trial
+    ? trial.exhausted
+      ? 'No free prompts left'
+      : `${trial.remaining} of ${trial.limit} free prompt${trial.limit === 1 ? '' : 's'} left`
+    : 'Free prompts included'
+
+  const handleSignIn = () => {
+    onClose()
+    openAuthDialog()
+  }
+
+  const handleSignOut = () => {
+    onClose()
+    void logout()
+  }
+
   const budget = health?.budget ?? null
   const spentPct = budget && budget.budget_usd > 0 ? clamp((budget.spent_usd / budget.budget_usd) * 100, 0, 100) : 0
   const liveReady = health?.live_ready ?? false
@@ -127,6 +145,46 @@ export function Sidebar({
                 <SidebarRunItem key={run.id} run={run} active={run.id === activeRunId} onNavigate={onClose} />
               ))}
             </ul>
+          )}
+        </section>
+
+        <section className="sidebar__account" aria-label="Account">
+          {authenticated && user ? (
+            <>
+              <div className="sidebar__account-id">
+                <span className="sidebar__avatar" aria-hidden="true">
+                  <UserRound size={16} />
+                </span>
+                <div className="sidebar__account-text">
+                  <span className="sidebar__account-name">@{user.username}</span>
+                  <span className="sidebar__account-sub">Signed in · private runs</span>
+                </div>
+              </div>
+              <button type="button" className="sidebar__account-btn" onClick={handleSignOut}>
+                <LogOut size={14} aria-hidden="true" />
+                <span>Sign out</span>
+              </button>
+            </>
+          ) : (
+            <>
+              <div className="sidebar__account-id">
+                <span className="sidebar__avatar sidebar__avatar--guest" aria-hidden="true">
+                  <Sparkles size={16} />
+                </span>
+                <div className="sidebar__account-text">
+                  <span className="sidebar__account-name">Guest trial</span>
+                  <span className="sidebar__account-sub">{trialSummary}</span>
+                </div>
+              </div>
+              <button
+                type="button"
+                className="sidebar__account-btn sidebar__account-btn--primary"
+                onClick={handleSignIn}
+              >
+                <LogIn size={14} aria-hidden="true" />
+                <span>Sign in</span>
+              </button>
+            </>
           )}
         </section>
 
